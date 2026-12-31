@@ -1,7 +1,7 @@
 import csv, os, traceback
 from qgis.PyQt.QtCore import QCoreApplication, QSettings, Qt
 from qgis.PyQt.QtGui import QIcon
-from qgis.PyQt.QtWidgets import (QComboBox, QCompleter, QDialog, QDoubleSpinBox, QFormLayout, QLabel, QMessageBox, QPushButton, QSpinBox, QTextBrowser, QVBoxLayout)
+from qgis.PyQt.QtWidgets import (QCheckBox, QComboBox, QCompleter, QDialog, QDoubleSpinBox, QFormLayout, QLabel, QMessageBox, QPushButton, QSpinBox, QTextBrowser, QVBoxLayout)
 from qgis.core import Qgis, QgsApplication, QgsCoordinateTransform, QgsMessageLog, QgsProject, QgsTask
 from qgis.gui import QgsFileWidget
 from . import dependencias
@@ -38,7 +38,8 @@ class Dialogo(QDialog):
         self.den.setToolTip('0,3: red ramificada. 0,9: tubería en casi todas las calles.'); f.addRow('Densidad de la red', self.den)
         self.per = QSpinBox(); self.per.setRange(0, 40); self.per.setValue(20); self.per.setSuffix(' años'); f.addRow('Período de diseño', self.per)
         self.cre = QDoubleSpinBox(); self.cre.setRange(0, 15); self.cre.setSingleStep(.1); self.cre.setValue(2.7); self.cre.setSuffix(' % anual')
-        self.cre.setToolTip('Se llena con el crecimiento del municipio entre los censos 2012 y 2024, entre 0 y 5 %. Puede cambiarlo.'); f.addRow('Crecimiento', self.cre)
+        self.cre.setToolTip('Se llena con el crecimiento del municipio entre los censos 2012 y 2024, entre 1 y 5 %. Puede cambiarlo.'); f.addRow('Crecimiento', self.cre)
+        self.amo = QCheckBox('Bajar la tasa hasta 3 % al final del período, si es mayor'); self.amo.setChecked(True); f.addRow('', self.amo)
         self.dot = QSpinBox(); self.dot.setRange(0, 400); self.dot.setSpecialValueText('Automática, NB 689'); self.dot.setSuffix(' l/hab-d')
         self.dot.setToolTip('Dotación actual. En 0 se toma de la Tabla 2.2 de la NB 689.'); f.addRow('Dotación', self.dot)
         self.pob.currentIndexChanged.connect(self.poner_crec)
@@ -52,7 +53,7 @@ class Dialogo(QDialog):
 
     def poner_crec(self, i):
         c = self.censo.get(self.pob.itemData(i))
-        if c is not None: self.cre.setValue(min(max(c, 0), 5))
+        if c is not None: self.cre.setValue(min(max(c, 1), 5))
 
     def revisar(self):
         m = dependencias.faltan(); self.inst.setVisible(bool(m)); self.bot.setEnabled(not m)
@@ -68,7 +69,7 @@ class Dialogo(QDialog):
         i = self.pob.findText(self.pob.currentText()); cod = self.pob.itemData(i) if i >= 0 else None
         if not cod: self.txt.setPlainText('Elija una población de la lista.'); return
         car = self.car.filePath(); QSettings().setValue(CLAVE, car)
-        self.tarea = Tarea(self, (cod, self.met.currentData(), self.den.value(), car, self.per.value(), self.cre.value(), self.dot.value() or None)); self.archivo = os.path.join(car, cod + '.gpkg')
+        self.tarea = Tarea(self, (cod, self.met.currentData(), self.den.value(), car, self.per.value(), self.cre.value(), self.dot.value() or None, self.amo.isChecked())); self.archivo = os.path.join(car, cod + '.gpkg')
         if os.path.exists(self.archivo) and not self.confirmar(): return
         self.bot.setEnabled(False); self.txt.setPlainText('Generando la red. La primera vez descarga los datos del censo.'); QgsApplication.taskManager().addTask(self.tarea)
 
@@ -85,19 +86,20 @@ class Dialogo(QDialog):
             if cv: cv.setExtent(QgsCoordinateTransform(L[0].crs(), cv.mapSettings().destinationCrs(), QgsProject.instance()).transformBoundingBox(L[0].extent())); cv.refresh()
         except Exception as e:
             QgsMessageLog.logMessage(traceback.format_exc(), 'QGenerarRedesAP', Qgis.MessageLevel.Critical); self.txt.setPlainText(f'La red se calculó, pero no se pudo cargar:\n{e}'); return
-        F = [('Población actual y futura', f"{S['personas']} y {S['personas_futuras']} ({S['periodo_anios']} años, {S['crecimiento_pct']} % anual)"),
+        F = [('Población actual y futura', f"{S['personas']} y {S['personas_futuras']} ({S['periodo_anios']} años, {S['crecimiento_equivalente_pct']} % anual)"),
              ('Personas servidas, futuro', S['personas_servidas_futuras']), ('Dotación actual y futura', f"{S['dotacion_l_hab_d']} y {S['dotacion_futura_l_hab_d']} l/hab-d"),
              ('Caudal medio, máx. diario y máx. horario', f"{S['caudal_medio_l_s']}, {S['caudal_max_diario_l_s']} y {S['caudal_max_horario_l_s']} l/s"),
              ('Volumen del tanque', f"{S['volumen_tanque_m3']} m³"), ('Tubería', f"{S['tuberia_km']} km, de {S['diam_min_mm']} a {S['diam_max_mm']} mm"), ('Mallas', S['mallas']),
              ('Presión en hora pico', f"{S['presion_min_m']} a {S['presion_max_m']} m.c.a. (mínimo exigido {S['presion_min_exigida_m']:g})"), ('Presión estática máxima', f"{S['estatica_max_m']} m.c.a."),
              ('Zonas de presión', f"{S['zonas_presion']}, con {S['valvulas_reductoras']} válvulas reductoras"), ('Altura de la torre del tanque', f"{S['torre_tanque_m']} m")]
-        h = '<table cellpadding="3">' + ''.join(f'<tr><td>{a}</td><td><b>{b}</b></td></tr>' for a, b in F) + '</table>'
+        h, tabla = '', '<table cellpadding="3">' + ''.join(f'<tr><td>{a}</td><td><b>{b}</b></td></tr>' for a, b in F) + '</table>'
         if S['requiere_zonas_presion']: h += '<p><b>Quedan ' + str(S['nodos_sobre_70']) + ' nodos con más de 70 m.c.a.</b> de presión estática, en tramos que cruzan una hondonada para llegar a un punto alto. Revíselos.</p>'
         if not S['cumple_presion_min']: h += '<p><b>No alcanza la presión mínima</b> en algún nodo. Revíselo.</p>'
+        if S['crecimiento_pct'] > 3: h += f"<p><b>Crecimiento alto:</b> {S['crecimiento_pct']} % anual al inicio; en el período equivale a {S['crecimiento_equivalente_pct']} % constante. Verifíquelo con datos de la población.</p>"
         if S['enlaces']: h += f"<p><b>Enlaces entre sectores separados:</b> {S['enlaces']}, {S['enlaces_km']} km en línea recta, en fucsia. Su recorrido es supuesto: ajústelo al camino real.</p>"
         if S['personas_sin_tramo'] > .01*S['personas_servidas_futuras']: h += f"<p><b>{S['personas_sin_tramo']:.0f} personas quedaron fuera de la red</b> y del caudal: viven a más de 1 km del resto o en manzanos sin calle. Trácelos aparte.</p>"
         if S['considerar_incendio']: h += '<p>Con más de 10.000 habitantes, la NB 689 pide considerar el caudal contra incendios. No está incluido.</p>'
-        self.txt.setHtml(h + f'<p>Guardado en {self.archivo} y en el archivo .inp de EPANET.</p>')
+        self.txt.setHtml(h + tabla + f'<p>Guardado en {self.archivo} y en el archivo .inp de EPANET.</p>')
 
 class QGenerarRedesAP:
     def __init__(self, iface): self.iface = iface; self.dlg = None
