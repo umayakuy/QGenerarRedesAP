@@ -15,7 +15,7 @@ Requiere QGIS 3.44 o posterior e internet.
 
 Los manzanos se pintan según su cobertura (viviendas con cañería de red sobre viviendas con dato de agua): azul sólido al 100 %, blanco al 0 % y rayado gris sin dato. En la capa `valvulas`, los rombos verdes son válvulas reductoras de presión y los negros, tramos cerrados entre zonas.
 
-El ZIP lleva `modelos/modelo_v2.npz`. Para usar un modelo que usted entrenó: `python empaquetar.py --modelo salida/modelo.npz`.
+El ZIP lleva `modelos/modelo_v3.npz`. Para usar un modelo que usted entrenó: `python empaquetar.py --modelo salida/modelo.npz`.
 
 ## Entrenar el modelo paso a paso
 
@@ -38,7 +38,7 @@ Los códigos de población están en `datos/poblaciones_candidatas.csv`. Los res
 
 `--densidad` va de 0,3 (red ramificada) a 0,9 (tubería en casi todas las calles).
 
-En la corrida con los criterios de la NB 689 (300 poblaciones, 41 de prueba en municipios no vistos) el modelo obtuvo F1 = 0,950, frente a 0,906 de poner tubería en todas las calles junto a manzanos servidos. Eso mide cuánto imita a las reglas, no cuánto se parece a redes reales.
+En la corrida con los criterios de la NB 689 (300 poblaciones, 41 de prueba en municipios no vistos) el modelo obtuvo F1 = 0,950, frente a 0,898 de poner tubería en todas las calles junto a manzanos servidos. Eso mide cuánto imita a las reglas, no cuánto se parece a redes reales.
 
 ## Enseñarle al modelo con sus correcciones
 
@@ -74,10 +74,10 @@ Falta validar o no está incluido:
 
 - La cobertura futura se supone igual a la actual.
 - El tanque se ubica en un sitio alto a menos de 300 m. La fuente y el bombeo no se modelan.
-- La red cubre un solo núcleo. `personas_sin_tramo` dice cuánta gente vive en sectores separados que quedaron fuera de la red y del caudal.
+- Los sectores separados de una población se unen con enlaces rectos de hasta 1 km (`tipo` = `enlace entre sectores`, en fucsia). Su recorrido es supuesto. `personas_sin_tramo` dice cuánta gente queda fuera.
 - El caudal contra incendios solo se avisa, desde 10.000 habitantes.
 - Muchos tramos quedan por debajo de 0,30 m/s porque llevan poco caudal.
-- `requiere_zonas_presion` avisa si queda un sector con más de 70 m.c.a. que no se pudo separar.
+- `nodos_sobre_70` cuenta los nodos con más de 70 m.c.a.: están en conducciones que cruzan una hondonada para llegar a un punto alto.
 
 ## Autor
 

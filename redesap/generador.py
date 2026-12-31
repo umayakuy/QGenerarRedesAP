@@ -34,6 +34,7 @@ C_REG, H_RES = 0.25, 4.       # tanque: regulacion = 25 % del consumo maximo dia
 INCENDIO = 10000              # habitantes desde los que NB 689 pide considerar el caudal contra incendios
 FRENTE = 0.5                  # fraccion del perimetro con calle que debe tener tuberia (densidad de la red)
 RADIO_TANQUE = 300.           # m alrededor de la poblacion donde se busca el punto mas alto
+ENLACE_MAX = 1000.            # m, largo maximo del enlace entre sectores separados de una poblacion (criterio propio)
 PESO_BORDE = 1.5              # penaliza la calle perimetral supuesta
 HOLGURA = 15.                 # m que se suman a la presion minima al fijar la carga de una valvula reductora
 
@@ -82,6 +83,22 @@ def segmentos_calle(u, paso=4., ancho=40., borde=6.):
     ok = (I[rp[:, 0]] != I[rp[:, 1]]) & (rv.min(1) >= 0) & (d <= ancho)
     return v.vertices + o, rv[ok], I[rp[ok]]
 
+def unir_sectores(G, u):
+    """Une los sectores sin calles en comun con enlaces rectos y cortos, hasta ENLACE_MAX, que evitan pasar por dentro de manzanos."""
+    C = sorted((sorted(c, key=str) for c in nx.connected_components(G)), key=len, reverse=True); P = [np.array([G.nodes[n]['xy'] for n in c]) for c in C]
+    A = [cKDTree(p) for p in P]; K = nx.Graph(); K.add_nodes_from(range(len(C))); arb = shapely.STRtree(u)
+    for i in range(len(C)):
+        for j in range(i + 1, len(C)):
+            d, k = A[i].query(P[j], k=min(8, len(P[i]))); d = d.reshape(len(P[j]), -1); k = k.reshape(d.shape)
+            if d.min() > ENLACE_MAX: continue
+            m, q = np.unravel_index(np.argsort(d, axis=None)[:200], d.shape); ln = shapely.linestrings(np.stack([P[i][k[m, q]], P[j][m]], 1))
+            f, h = arb.query(ln, predicate='intersects'); den = np.bincount(f, shapely.length(shapely.intersection(ln[f], u[h])), len(ln))
+            c = np.where(d[m, q] <= ENLACE_MAX, d[m, q] + 4*den, np.inf); t = int(np.argmin(c))
+            K.add_edge(i, j, weight=float(c[t]), e=(C[i][k[m[t], q[t]]], C[j][m[t]]))
+    for *_, d in nx.minimum_spanning_edges(K, data=True):
+        a, b = d['e']; ln = shapely.LineString([G.nodes[a]['xy'], G.nodes[b]['xy']])
+        G.add_edge(a, b, L=ln.length, geom=ln, lados={}, w=ln.length*PESO_BORDE, enlace=True)
+
 def grafo_calles(u, fusion=9., espuela=25.):
     """Grafo con nodos en cruces; cada arista guarda su linea y los manzanos a cada lado."""
     V, rv, lados = segmentos_calle(u)
@@ -89,9 +106,10 @@ def grafo_calles(u, fusion=9., espuela=25.):
     for (a, b), s in zip(rv, lados):
         if a != b: g.add_edge(int(a), int(b), lados=set(map(int, s)))
     for a, b, d in g.edges(data=True): d['L'] = float(np.linalg.norm(V[a] - V[b]))
-    g = g.subgraph(max(nx.connected_components(g), key=lambda c: g.subgraph(c).size('L'))).copy()
     def cadenas(g):
-        fin = {n for n in g if g.degree(n) != 2} or {next(iter(g))}
+        fin = {n for n in g if g.degree(n) != 2}
+        for c in nx.connected_components(g):      # sector que es un solo anillo, sin cruces
+            if not fin & c: fin.add(min(c))
         vistos, out = set(), []
         for n in fin:
             for m in g[n]:
@@ -136,6 +154,7 @@ def grafo_calles(u, fusion=9., espuela=25.):
                 f = ln.length / max(shapely.LineString(pts).length, 1e-6)
                 G.add_edge(s, t, L=ln.length, geom=ln, lados={k_: v_*min(f, 1) for k_, v_ in lad.items()},
                            w=ln.length*(PESO_BORDE if -1 in lad else 1.))
+    G.remove_nodes_from(list(nx.isolates(G))); unir_sectores(G, u)
     G = G.subgraph(max(nx.connected_components(G), key=len)).copy()
     return nx.convert_node_labels_to_integers(G)
 
@@ -232,23 +251,27 @@ def perdida(q, d):
     f = 64/Re if Re < 2000 else .25/np.log10(RUGOSIDAD/1000/d/3.7 + 5.74/Re**.9)**2
     return f*8*q*q/(9.81*np.pi**2*d**5)
 
-def zonas_presion(T, z, raiz, H, p_min, flujo, extra):
+def zonas_presion(T, z, raiz, H, p_min, flujo, extra, alto=frozenset()):
     """Divide la red donde la presion estatica supera P_EST_MAX. Cada zona baja entra por una valvula reductora.
 
-    Devuelve zona por nodo, carga de cada zona, tramos con valvula {(a, b): zona} y tramos cerrados."""
+    alto: nodos que deben recibir el agua de la zona de arriba, sin valvula. Devuelve zona por nodo, carga de cada zona, tramos con valvula {(a, b): zona} y tramos cerrados."""
     de, carga, val, cerr = dict.fromkeys(T, 0), {0: H}, {}, []
     def bajar(S, k, entrada):
         bajos = {n for n in S if carga[k] - z[n] > P_EST_MAX}
         if not bajos: return
-        arriba = nx.node_connected_component(T.subgraph(S - bajos), entrada)
-        for C in sorted(nx.connected_components(T.subgraph(S - arriba)), key=min):
-            Hc = min(max(z[n] for n in C) + p_min + HOLGURA + extra.get(min(C), 0.), carga[k] - 3.)
-            cr = [(a, b) for b in C for a in T[b] if a in arriba]
-            ent = [e for e in cr if Hc - z[e[1]] <= P_EST_MAX]
-            if not ent: continue                                 # no hay por donde entrar sin exceso: queda en la zona de arriba
+        arriba = set(nx.node_connected_component(T.subgraph(S - bajos), entrada)); listas = []; falta = [S - arriba]
+        while falta:
+            for C in sorted((set(c) for c in nx.connected_components(T.subgraph(falta.pop()))), key=min):
+                Hc = min(max(z[n] for n in C) + p_min + HOLGURA + extra.get(min(C), 0.), carga[k] - 3.)
+                if not C & alto and any(Hc - z[b] <= P_EST_MAX and a in arriba for b in C for a in T[b]): listas.append((C, Hc)); continue
+                # la entrada esta en una hondonada y detras hay un cerro: una conduccion a alta presion la cruza hasta el punto mas alto
+                cam = nx.multi_source_dijkstra(T.subgraph(C | arriba), arriba, max(C & alto or C, key=lambda n: (z[n], n)))[1]
+                arriba |= set(cam); falta.append(C - arriba)
+        for C, Hc in listas:
+            cr = [(a, b) for b in C for a in T[b] if a in arriba]; ent = [e for e in cr if Hc - z[e[1]] <= P_EST_MAX]
             j = max(carga) + 1; carga[j] = Hc; de.update(dict.fromkeys(C, j))
             e = max(ent, key=lambda e: (flujo.get(frozenset(e), 0.), e)); val[e] = j; cerr.extend(x for x in cr if x != e)
-            bajar(set(C), j, e[1])
+            bajar(C, j, e[1])
     if H - z[raiz] <= P_EST_MAX: bajar(set(T), 0, raiz)
     return de, carga, val, cerr
 
@@ -311,16 +334,17 @@ def hidraulica(X, T, salida=None, gpkg=True):
         c = _calcular(X, T, q, H, D, una); falta = pmin - c[3].min()
         if falta <= .01: break
         H += falta + .01
-    flujo = {c[6][k]: v for k, v in c[2].items() if k in c[6]}; extra = {}; H0 = H
-    for _ in range(8):                                             # si falta presion en una zona, se sube su carga
-        zon = zonas_presion(T, z, raiz, H + agua, pmin, flujo, extra); de, carga, val, cerr = zon
+    flujo = {c[6][k]: v for k, v in c[2].items() if k in c[6]}; extra = {}; alto = set(); H0 = H
+    for _ in range(12):                                             # si falta presion en una zona, se sube su carga
+        zon = zonas_presion(T, z, raiz, H + agua, pmin, flujo, extra, alto); de, carga, val, cerr = zon
         if not val: break
         c = _calcular(X, T, q, H, D, zon); defi = pmin - c[3]
         if defi.max() <= .01: break
         for j in carga:
             C = [n for n in T if de[n] == j]; d = max((defi[f'N{n}'] for n in C), default=0.)
             if d > .01 and j == 0: H += d + .01
-            elif d > .01: k = min(C); extra[k] = extra.get(k, 0.) + d + .5
+            elif d > .01 and min(C) not in extra: extra[min(C)] = d + .5
+            elif d > .01: alto |= {n for n in C if defi[f'N{n}'] > .01}      # subir la carga no basto
     else: H = H0; zon = (una[0], {0: H + agua}, {}, [])             # las zonas dejan sectores sin presion: se queda sin dividir y se avisa
     if not zon[2]: c = _calcular(X, T, q, H, D, zon)
     wn, r, f, pr, geo, V, _, it = c; de, carga, val, cerr = zon; Hmax = H + agua
@@ -331,12 +355,12 @@ def hidraulica(X, T, salida=None, gpkg=True):
              personas=int(P), personas_servidas=round(serv.sum()), periodo_anios=D['anios'], crecimiento_pct=round(D['crec'], 2), personas_futuras=D['Pf'],
              personas_servidas_futuras=round(fut.sum()), dotacion_l_hab_d=round(D['dot0'], 1), dotacion_futura_l_hab_d=round(D['dot'], 2), k1=D['k1'], k2=D['k2'],
              caudal_medio_l_s=round(qmd, 2), caudal_max_diario_l_s=round(qmd*D['k1'], 2), caudal_max_horario_l_s=round(Qt*1000, 2), volumen_tanque_m3=vol,
-             manzanos=len(u), manzanos_servidos=len(servidos), calles_km=round(sum(d['L'] for *_, d in G.edges(data=True))/1000, 2),
+             manzanos=len(u), manzanos_servidos=len(servidos), calles_km=round(sum(d['L'] for *_, d in G.edges(data=True) if not d.get('enlace'))/1000, 2),
              tuberia_km=round(uso.sum()/1000, 2), nodos=T.number_of_nodes(), tramos=T.number_of_edges(), mallas=M,
              presion_min_exigida_m=pmin, presion_min_m=round(float(pr.min()), 1), presion_max_m=round(float(pr.max()), 1), estatica_max_m=round(float(est.max()), 1),
              zonas_presion=len(carga), valvulas_reductoras=len(val), tramos_cerrados=len(cerr), torre_tanque_m=round(float(H - zt), 1), vel_max_m_s=round(float(vel.max()), 2),
              pct_long_vel_menor_0_3=round(100*uso[vel[uso.index] < .3].sum()/uso.sum()), diam_min_mm=round(Dm.min()*1000), diam_max_mm=round(Dm.max()*1000),
-             cumple_presion_min=bool(pr.min() >= pmin - .05), requiere_zonas_presion=bool(est.max() > P_EST_MAX + .05), considerar_incendio=bool(D['Pf'] >= INCENDIO),
+             cumple_presion_min=bool(pr.min() >= pmin - .05), requiere_zonas_presion=bool(est.max() > P_EST_MAX + .05), nodos_sobre_70=int((est > P_EST_MAX + .05).sum()), considerar_incendio=bool(D['Pf'] >= INCENDIO),
              personas_sin_tramo=round(sin, 1), balance_error_l_s=round(abs(f['ADUC'] - Qt)*1000, 4), iteraciones=it)
     ids = [f'N{n}' for n in T]
     nod = gpd.GeoDataFrame({'id': ids, 'elev_m': [z[n] for n in T], 'demanda_l_s': [q[n]*1000 for n in T], 'presion_m': pr[ids].values,
@@ -344,8 +368,10 @@ def hidraulica(X, T, salida=None, gpkg=True):
     tub = gpd.GeoDataFrame({'id': list(geo)}, geometry=list(geo.values()), crs=gdf.crs)
     tub['diam_mm'] = (tub.id.map(Dm)*1000).round(); tub['long_m'] = tub.id.map(L); tub['caudal_l_s'] = tub.id.map(f)*1000; tub['vel_m_s'] = tub.id.map(vel)
     tub['perdida_m_km'] = [perdida(a, b)*1000 for a, b in zip(tub.id.map(f), tub.id.map(Dm))]
+    tip = {f'P{k}': 'enlace entre sectores' if G.edges[e].get('enlace') else 'calle' for k, e in enumerate(T.edges)}; tub['tipo'] = [tip[i.rstrip('ab')] for i in tub.id]
+    enl = tub[tub.tipo != 'calle']; S.update(enlaces=int(enl.id.str.rstrip('ab').nunique()), enlaces_km=round(float(enl.long_m.sum())/1000, 2))
     ce = {'P' + v[0][1:] for v in V if v[1] == 'cerrada'}; tub['estado'] = ['cerrada' if i in ce else 'abierta' for i in tub.id]
-    cal = gpd.GeoDataFrame(geometry=[d['geom'] for *_, d in G.edges(data=True)], crs=gdf.crs)
+    cal = gpd.GeoDataFrame({'tipo': ['enlace entre sectores' if d.get('enlace') else 'calle' for *_, d in G.edges(data=True)]}, geometry=[d['geom'] for *_, d in G.edges(data=True)], crs=gdf.crs)
     tq = gpd.GeoDataFrame({'id': ['TANQUE'], 'terreno_m': [zt], 'nivel_min_m': [H], 'nivel_max_m': [Hmax], 'volumen_m3': [vol]}, geometry=[shapely.Point(txy)], crs=gdf.crs)
     va = gpd.GeoDataFrame({'id': [v[0] for v in V], 'tipo': [v[1] for v in V], 'ajuste_m': [v[2] for v in V]}, geometry=[v[3] for v in V], crs=gdf.crs)
     mz = gdf.assign(cobertura_pct=np.where(gdf.ag > 0, 100.*gdf.red/gdf.ag.clip(lower=1), np.nan).round(1))

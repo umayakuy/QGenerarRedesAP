@@ -92,9 +92,10 @@ class Dialogo(QDialog):
              ('Presión en hora pico', f"{S['presion_min_m']} a {S['presion_max_m']} m.c.a. (mínimo exigido {S['presion_min_exigida_m']:g})"), ('Presión estática máxima', f"{S['estatica_max_m']} m.c.a."),
              ('Zonas de presión', f"{S['zonas_presion']}, con {S['valvulas_reductoras']} válvulas reductoras"), ('Altura de la torre del tanque', f"{S['torre_tanque_m']} m")]
         h = '<table cellpadding="3">' + ''.join(f'<tr><td>{a}</td><td><b>{b}</b></td></tr>' for a, b in F) + '</table>'
-        if S['requiere_zonas_presion']: h += '<p><b>Queda un sector con más de 70 m.c.a.</b> de presión estática que no se pudo separar con válvulas. Revíselo.</p>'
+        if S['requiere_zonas_presion']: h += '<p><b>Quedan ' + str(S['nodos_sobre_70']) + ' nodos con más de 70 m.c.a.</b> de presión estática, en tramos que cruzan una hondonada para llegar a un punto alto. Revíselos.</p>'
         if not S['cumple_presion_min']: h += '<p><b>No alcanza la presión mínima</b> en algún nodo. Revíselo.</p>'
-        if S['personas_sin_tramo'] > .01*S['personas_servidas_futuras']: h += f"<p><b>{S['personas_sin_tramo']:.0f} personas quedaron fuera de la red</b> y del caudal: viven en un sector separado del resto. Trácelo aparte.</p>"
+        if S['enlaces']: h += f"<p><b>Enlaces entre sectores separados:</b> {S['enlaces']}, {S['enlaces_km']} km en línea recta, en fucsia. Su recorrido es supuesto: ajústelo al camino real.</p>"
+        if S['personas_sin_tramo'] > .01*S['personas_servidas_futuras']: h += f"<p><b>{S['personas_sin_tramo']:.0f} personas quedaron fuera de la red</b> y del caudal: viven a más de 1 km del resto o en manzanos sin calle. Trácelos aparte.</p>"
         if S['considerar_incendio']: h += '<p>Con más de 10.000 habitantes, la NB 689 pide considerar el caudal contra incendios. No está incluido.</p>'
         self.txt.setHtml(h + f'<p>Guardado en {self.archivo} y en el archivo .inp de EPANET.</p>')
 

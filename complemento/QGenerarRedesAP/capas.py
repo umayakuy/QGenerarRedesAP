@@ -51,6 +51,7 @@ def _pintar(c, n):
     elif n == 'tuberias':
         s = QgsLineSymbol.createSimple({'color': '#1a1a1a', 'width': '0.6'})
         s.symbolLayer(0).setDataDefinedProperty(QgsSymbolLayer.Property.PropertyStrokeWidth, QgsProperty.fromExpression('coalesce("diam_mm", 38) / 70 + 0.2'))
+        s.symbolLayer(0).setDataDefinedProperty(QgsSymbolLayer.Property.PropertyStrokeColor, QgsProperty.fromExpression('if("tipo" = \'calle\', \'#1a1a1a\', \'#d1006c\')'))
     else:
         R = []
         for a, b, col, t in ((-1e4, 5, '#d00000', 'menos de 5'), (5, 30, '#fff3b0', '5 a 30'), (30, 50, '#f9c74f', '30 a 50'), (50, 70, '#f3722c', '50 a 70'), (70, 1e4, '#8e24aa', 'más de 70')):
