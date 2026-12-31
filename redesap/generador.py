@@ -4,28 +4,65 @@ preparar()    manzanos -> calles, elevacion, poblacion servida y tanque supuesto
 trazar()      reglas: por que calles pasa la tuberia
 hidraulica()  demanda, diametros y presiones con EPANET
 """
-import os, tempfile, urllib.request
+import os, tempfile, urllib.request, warnings
 import numpy as np, pandas as pd, geopandas as gpd, shapely, networkx as nx, pyproj, wntr
 from scipy.spatial import Voronoi, cKDTree
+from shapely.ops import substring
+warnings.filterwarnings('ignore', message='Changing the headloss formula')      # aviso de WNTR: la rugosidad ya va en mm
 
-# ---- Supuestos (editar aqui) ------------------------------------------------
-# Dotacion media diaria, l/hab-d: punto medio de los rangos de la Tabla 2.2 de NB 689
+# ---- Criterios de diseno (editar aqui) ---------------------------------------
+# NB 689, Tabla 2.2: dotacion media diaria minima y maxima, l/hab-d, segun la poblacion del proyecto
 TOPES = [500, 2000, 5000, 20000, 100000, np.inf]
-DOTACION = {'altiplano': [40, 50, 65, 90, 125, 175], 'valles': [60, 70, 85, 120, 175, 225],
-            'llanos': [80, 90, 105, 150, 225, 300]}
-K1 = 1.5                      # NB 689: 1,20 a 1,50; se usa el mayor
-P_MIN = 10.                   # m.c.a., criterio propio (capitulo de redes de la norma no leido)
-P_EST_MAX = 70.               # m.c.a., criterio propio
-V_MAX = 1.5                   # m/s, criterio propio
-J_MAX = 0.010                 # perdida unitaria maxima m/m, criterio propio
-DIAM = [38, 50, 75, 100, 150, 200, 250, 300, 400]   # mm, serie comercial simplificada
-C_HW = 140                    # PVC
+DOTACION = {'altiplano': [(30, 50), (30, 70), (50, 80), (80, 100), (100, 150), (150, 200)],
+            'valles': [(50, 70), (50, 90), (70, 100), (100, 140), (150, 200), (200, 250)],
+            'llanos': [(70, 90), (70, 110), (90, 120), (120, 180), (200, 250), (250, 350)]}
+DOT_RANGO = 0.75              # posicion dentro del rango (planilla de diseno: 100 en 70 a 110)
+DOT_CREC = 0.005              # aumento anual de la dotacion (NB 689: 0,5 a 2 %; planilla: 0,5 %)
+ANIOS = 20                    # periodo de diseno (planilla)
+CREC = 2.7                    # % anual si el municipio no tiene dato del censo (planilla)
+CREC_MAX = 5.                 # % anual, tope de criterio propio: hay municipios con 16 % entre censos
+K1 = 1.5                      # NB 689: 1,20 a 1,50
+K2 = [(2000, 2.2), (10000, 2.0), (100000, 1.8), (np.inf, 1.5)]     # NB 689, Tabla 2.3: el mayor de cada clase
+P_MIN = [(2000, 5.), (10000, 10.), (np.inf, 13.)]                  # m.c.a., NB 689 9.5.5, con el tanque en su nivel minimo
+P_EST_MAX = 70.               # m.c.a., NB 689 9.5.5, con el tanque en su nivel maximo
+V_MAX = 2.0                   # m/s, NB 689 9.5.6
+J_MAX = 0.010                 # perdida unitaria m/m, valor preferente de NB 689 9.5.8
+DIAM = [25, 40, 50, 75, 100, 150, 200, 250, 300, 400]              # mm
+D_MIN = [(2000, 25), (20000, 40), (np.inf, 50)]                    # mm, NB 689 9.5.7: 1", 1 1/2" y 2"
+RUGOSIDAD = 0.007             # mm, PVC, Darcy-Weisbach (planilla)
+C_REG, H_RES = 0.25, 4.       # tanque: regulacion = 25 % del consumo maximo diario; reserva = 4 horas (planilla)
+INCENDIO = 10000              # habitantes desde los que NB 689 pide considerar el caudal contra incendios
 FRENTE = 0.5                  # fraccion del perimetro con calle que debe tener tuberia (densidad de la red)
 RADIO_TANQUE = 300.           # m alrededor de la poblacion donde se busca el punto mas alto
 PESO_BORDE = 1.5              # penaliza la calle perimetral supuesta
+HOLGURA = 15.                 # m que se suman a la presion minima al fijar la carga de una valvula reductora
 
-def k2(p):                    # NB 689, Tabla 2.3, interpolada
-    return float(np.interp(p, [0, 2000, 10000, 100000], [2.2, 2.0, 1.8, 1.5]))
+def _clase(tabla, p): return next(v for t, v in tabla if p <= t)
+
+def crecimiento(cod):
+    """Crecimiento anual del municipio entre los censos 2012 y 2024, en %, entre 0 y CREC_MAX."""
+    d = os.path.dirname(os.path.abspath(__file__))
+    for f in (os.path.join(d, '..', 'datos', 'poblaciones_candidatas.csv'), os.path.join(d, '..', 'poblaciones_candidatas.csv')):
+        if os.path.exists(f):
+            t = pd.read_csv(f, usecols=['codigo', 'crecimiento_pct']).set_index('codigo').crecimiento_pct
+            if cod in t.index and t[cod] == t[cod]: return float(np.clip(t[cod], 0, CREC_MAX))
+    return CREC
+
+def diseno(P0, zn, anios=ANIOS, crec=CREC, dotacion=None):
+    """Poblacion futura, dotacion, coeficientes y limites de presion y diametro segun NB 689."""
+    Pf = round(P0*(1 + crec/100)**anios); a, b = DOTACION[zn][int(np.searchsorted(TOPES, Pf))]
+    d0 = float(dotacion or a + DOT_RANGO*(b - a))
+    return dict(anios=anios, crec=crec, Pf=Pf, dot0=d0, dot=d0*(1 + DOT_CREC)**anios, k1=K1, k2=_clase(K2, Pf),
+                p_min=_clase(P_MIN, Pf), d_min=_clase(D_MIN, Pf))
+
+def caudales(personas, D):
+    """Caudal medio diario, maximo diario y maximo horario, l/s."""
+    q = personas*D['dot']/86400; return q, q*D['k1'], q*D['k1']*D['k2']
+
+def tanque(qmaxd):
+    """Volumen (m3, multiplo de 5) y altura de agua (m) para un caudal maximo diario en l/s."""
+    v = max(C_REG*qmaxd*86.4, H_RES*qmaxd*3.6); v = 5*max(int(np.ceil(v/5 - 1e-9)), 1)
+    return v, 1.5 if v <= 50 else 2.5 if v <= 200 else 3.5       # altura: criterio propio, parecido a la planilla
 
 def zona(z):                  # criterio propio por altitud
     return 'altiplano' if z >= 3300 else 'valles' if z >= 1000 else 'llanos'
@@ -164,7 +201,7 @@ def trazar(X, frente_min=FRENTE):
             T.add_edge(*max(c, key=lambda e: ((e[0] in T) + (e[1] in T), -G.edges[e]['w'])))
     return T
 
-def preparar(gdf, cod):
+def preparar(gdf, cod, anios=ANIOS, crec=None, dotacion=None):
     """gdf: manzanos en UTM con personas, ag (viviendas con dato), red (con caneria)."""
     u = gdf.geometry.values; G = grafo_calles(np.array(u, dtype=object))
     xy = np.array([G.nodes[n]['xy'] for n in G]); box = shapely.total_bounds(np.array(u, dtype=object))
@@ -174,83 +211,152 @@ def preparar(gdf, cod):
     # poblacion servida y demanda
     pers = gdf.personas.values.astype(float); red = gdf.red.values; ag = gdf.ag.values
     serv = np.where(ag > 0, pers*red/np.maximum(ag, 1), 0.); P = pers.sum(); zn = zona(np.median(z))
-    dot = DOTACION[zn][int(np.searchsorted(TOPES, P))]; kk = K1*k2(P)
+    D = diseno(P, zn, anios, crecimiento(cod) if crec is None else crec, dotacion)
     # tanque: ladera mas cercana con altura suficiente; si no hay, el punto mas alto con torre
     gx, gy = np.meshgrid(np.arange(box[0]-R, box[2]+R, 30), np.arange(box[1]-R, box[3]+R, 30))
     pt = shapely.points(gx.ravel(), gy.ravel()); un = shapely.union_all(np.array(u, dtype=object)); dd = shapely.distance(pt, un)
     ok = (dd < R) & (dd > 5); zz = dem(gx.ravel()[ok], gy.ravel()[ok]); i = int(np.argmax(zz))
-    meta = z.max() + P_MIN + 2.; apt = np.where((zz >= meta) & (zz <= meta + 15))[0]   # si alcanza por gravedad, el sitio apto mas cercano
+    meta = z.max() + D['p_min'] + 3.; apt = np.where((zz >= meta) & (zz <= meta + 15))[0]   # si alcanza por gravedad, el sitio apto mas cercano
     if len(apt): i = int(apt[np.argmin(dd[ok][apt])])
     txy = (gx.ravel()[ok][i], gy.ravel()[ok][i]); zt = float(zz[i])
-    raiz = int(np.argmin(np.linalg.norm(xy - txy, axis=1)))
+    dt = np.linalg.norm(xy - txy, axis=1); alto = z >= zt - P_EST_MAX + 10.          # la aduccion llega a la zona alta, no a una hondonada
+    raiz = int(np.argmin(np.where(alto, dt, dt + 1e6)))
     servidos = [b for b in range(len(u)) if serv[b] > 0]
-    return dict(G=G, xy=xy, z=z, serv=serv, P=P, zona=zn, dot=dot, kk=kk, txy=txy, zt=zt, raiz=raiz, cod=cod, gdf=gdf,
+    return dict(G=G, xy=xy, z=z, serv=serv, P=P, zona=zn, D=D, txy=txy, zt=zt, raiz=raiz, cod=cod, gdf=gdf,
                 por_mz=aristas_por_manzano(G, servidos))
 
+def perdida(q, d):
+    """Perdida unitaria (m/m) con Darcy-Weisbach. q en m3/s, d en m; friccion de Swamee-Jain, agua a 20 C."""
+    q = abs(q); Re = 4*q/(np.pi*d*1.004e-6)
+    if Re < 1: return 0.
+    f = 64/Re if Re < 2000 else .25/np.log10(RUGOSIDAD/1000/d/3.7 + 5.74/Re**.9)**2
+    return f*8*q*q/(9.81*np.pi**2*d**5)
+
+def zonas_presion(T, z, raiz, H, p_min, flujo, extra):
+    """Divide la red donde la presion estatica supera P_EST_MAX. Cada zona baja entra por una valvula reductora.
+
+    Devuelve zona por nodo, carga de cada zona, tramos con valvula {(a, b): zona} y tramos cerrados."""
+    de, carga, val, cerr = dict.fromkeys(T, 0), {0: H}, {}, []
+    def bajar(S, k, entrada):
+        bajos = {n for n in S if carga[k] - z[n] > P_EST_MAX}
+        if not bajos: return
+        arriba = nx.node_connected_component(T.subgraph(S - bajos), entrada)
+        for C in sorted(nx.connected_components(T.subgraph(S - arriba)), key=min):
+            Hc = min(max(z[n] for n in C) + p_min + HOLGURA + extra.get(min(C), 0.), carga[k] - 3.)
+            cr = [(a, b) for b in C for a in T[b] if a in arriba]
+            ent = [e for e in cr if Hc - z[e[1]] <= P_EST_MAX]
+            if not ent: continue                                 # no hay por donde entrar sin exceso: queda en la zona de arriba
+            j = max(carga) + 1; carga[j] = Hc; de.update(dict.fromkeys(C, j))
+            e = max(ent, key=lambda e: (flujo.get(frozenset(e), 0.), e)); val[e] = j; cerr.extend(x for x in cr if x != e)
+            bajar(set(C), j, e[1])
+    if H - z[raiz] <= P_EST_MAX: bajar(set(T), 0, raiz)
+    return de, carga, val, cerr
+
+def _calcular(X, T, q, H, D, zon):
+    """Arma el modelo de EPANET y elige diametros. H: nivel minimo del tanque."""
+    G, xy, txy, raiz = X['G'], X['xy'], X['txy'], X['raiz']; de, carga, val, cerr = zon
+    wn = wntr.network.WaterNetworkModel(); o = wn.options.hydraulic; o.inpfile_units = 'LPS'; o.headloss = 'D-W'; wn.options.time.duration = 0
+    z = {n: G.nodes[n]['z'] for n in T}; dm = D['d_min']; geo, V = {}, []
+    for n in T: wn.add_junction(f'N{n}', base_demand=q[n], elevation=z[n], coordinates=tuple(G.nodes[n]['xy']))
+    wn.add_reservoir('TANQUE', base_head=H, coordinates=txy)
+    wn.add_pipe('ADUC', 'TANQUE', f'N{raiz}', length=max(np.hypot(*(np.array(txy) - xy[raiz])), 5.), diameter=dm/1000, roughness=RUGOSIDAD/1000)
+    def tubo(nm, a, b, g, L, estado='OPEN'):
+        wn.add_pipe(nm, a, b, length=max(L, 1.), diameter=dm/1000, roughness=RUGOSIDAD/1000, initial_status=estado)
+        wn.get_link(nm).vertices = [tuple(p) for p in list(g.coords)[1:-1]]; geo[nm] = g
+    cer = {frozenset(e) for e in cerr}; vd = {frozenset(e): (e, j) for e, j in val.items()}; arista = {}
+    for k, (a, b) in enumerate(T.edges):
+        g = G.edges[a, b]['geom']; L = G.edges[a, b]['L']; f = frozenset((a, b)); nm = f'P{k}'
+        if f in vd: (a, b), j = vd[f]
+        if np.hypot(g.coords[0][0]-G.nodes[a]['xy'][0], g.coords[0][1]-G.nodes[a]['xy'][1]) > .5: g = g.reverse()
+        arista[nm] = f
+        if f not in vd:
+            tubo(nm, f'N{a}', f'N{b}', g, L, 'CLOSED' if f in cer else 'OPEN')
+            if f in cer: V.append((f'C{k}', 'cerrada', np.nan, g.interpolate(.5, normalized=True)))
+            continue
+        # la valvula va donde el terreno llega al limite de la zona de arriba
+        zv = min(max(carga[de[a]] - P_EST_MAX, z[b]), carga[j] - 5.); t = float(np.clip((z[a] - zv)/(z[a] - z[b]) if z[a] > z[b] else .5, .1, .9))
+        zv = z[a] + t*(z[b] - z[a]); pt = g.interpolate(t, normalized=True)
+        for m in 'AB': wn.add_junction(f'V{k}{m}', base_demand=0., elevation=zv, coordinates=(pt.x, pt.y))
+        tubo(nm + 'a', f'N{a}', f'V{k}A', substring(g, 0, t, normalized=True), L*t); tubo(nm + 'b', f'V{k}B', f'N{b}', substring(g, t, 1, normalized=True), L*(1-t))
+        wn.add_valve(f'VRP{k}', f'V{k}A', f'V{k}B', diameter=dm/1000, valve_type='PRV', initial_setting=carga[j] - zv)
+        arista[nm + 'a'] = arista[nm + 'b'] = f; V.append((f'VRP{k}', 'reductora de presion', carga[j] - zv, pt))
+    with tempfile.TemporaryDirectory() as tmp:
+        for it in range(60):
+            r = wntr.sim.EpanetSimulator(wn).run_sim(file_prefix=os.path.join(tmp, 't')); f = r.link['flowrate'].iloc[0].abs(); camb = 0
+            for nme, p in wn.pipes():
+                d = p.diameter; i = DIAM.index(round(d*1000))
+                if i < len(DIAM) - 1 and (f[nme]/(np.pi*d**2/4) > V_MAX or perdida(f[nme], d) > J_MAX): p.diameter = DIAM[i + 1]/1000; camb += 1
+            for v, p in wn.valves(): p.diameter = wn.get_link('P' + v[3:] + 'a').diameter
+            if not camb: break
+    pr = r.node['pressure'].iloc[0]; return wn, r, f, pr[[f'N{n}' for n in T]], geo, V, arista, it
+
 def hidraulica(X, T, salida=None, gpkg=True):
-    """Reparte la demanda, elige diametros y calcula presiones. Devuelve resumen y capas."""
-    G, xy, serv, P, zn, dot, kk, txy, zt, raiz, cod, gdf, por_mz = (X[k] for k in
-        'G xy serv P zona dot kk txy zt raiz cod gdf por_mz'.split())
-    u = gdf.geometry.values; servidos = list(por_mz)
-    q = dict.fromkeys(T, 0.); sin = 0.
+    """Reparte la demanda, elige diametros, divide en zonas de presion y calcula. Devuelve resumen y capas."""
+    G, serv, P, zn, D, txy, zt, raiz, cod, gdf, por_mz = (X[k] for k in 'G serv P zona D txy zt raiz cod gdf por_mz'.split())
+    u = gdf.geometry.values; servidos = list(por_mz); fut = serv*D['Pf']/max(P, 1)      # misma cobertura con la poblacion futura
+    qp = caudales(1., D)[2]/1000; q = dict.fromkeys(T, 0.); sin = 0.
     for b in servidos:
         es = [e for e in por_mz[b] if T.has_edge(*e)]; L = sum(G.edges[e]['lados'][b] for e in es)
         if not es:            # manzano sin calle propia: se conecta al nodo mas cercano a menos de 100 m
-            n, d = min(((n, u[b].distance(shapely.Point(xy[n]))) for n in T), key=lambda t: t[1])
-            if d < 100: q[n] += serv[b]*dot*kk/86400/1000
-            else: sin += serv[b]
+            n, d = min(((n, u[b].distance(shapely.Point(X['xy'][n]))) for n in T), key=lambda t: t[1])
+            if d < 100: q[n] += fut[b]*qp
+            else: sin += fut[b]
             continue
         for e in es:
-            for n in e: q[n] += serv[b]*dot*kk/86400/1000 * G.edges[e]['lados'][b]/L/2
-    # modelo EPANET
-    wn = wntr.network.WaterNetworkModel(); wn.options.hydraulic.inpfile_units = 'LPS'; wn.options.hydraulic.headloss = 'H-W'
-    wn.options.time.duration = 0
-    for n in T: wn.add_junction(f'N{n}', base_demand=q[n], elevation=G.nodes[n]['z'], coordinates=tuple(G.nodes[n]['xy']))
-    wn.add_reservoir('TANQUE', base_head=zt + 2, coordinates=txy)
-    La = max(np.hypot(*(np.array(txy) - xy[raiz])), 5.)
-    wn.add_pipe('ADUC', 'TANQUE', f'N{raiz}', length=La, diameter=DIAM[1]/1000, roughness=C_HW)
-    for k, (a, b) in enumerate(T.edges):
-        g = G.edges[a, b]['geom']; c = list(g.coords)
-        if np.hypot(c[0][0]-G.nodes[a]['xy'][0], c[0][1]-G.nodes[a]['xy'][1]) > .5: c = c[::-1]
-        wn.add_pipe(f'P{k}', f'N{a}', f'N{b}', length=max(G.edges[a, b]['L'], 1.), diameter=DIAM[0]/1000, roughness=C_HW)
-        wn.get_link(f'P{k}').vertices = [tuple(p) for p in c[1:-1]]
-    tmp = tempfile.TemporaryDirectory(); pref = os.path.join(tmp.name, 't')
-    H = zt + 2.
-    for it in range(60):
-        r = wntr.sim.EpanetSimulator(wn).run_sim(file_prefix=pref); f = r.link['flowrate'].iloc[0].abs(); camb = 0
-        for nme, p in wn.pipes():
-            Dm = p.diameter; v = f[nme]/(np.pi*Dm**2/4); J = 10.67*(f[nme]/C_HW)**1.852/Dm**4.87
-            if (v > V_MAX or J > J_MAX) and round(Dm*1000) < DIAM[-1]:
-                p.diameter = DIAM[DIAM.index(round(Dm*1000)) + 1]/1000; camb += 1
-        if not camb: break
-    pr = r.node['pressure'].iloc[0].drop('TANQUE')
-    H = max(H, H + P_MIN - pr.min()); wn.get_node('TANQUE').base_head = H
-    r = wntr.sim.EpanetSimulator(wn).run_sim(file_prefix=pref)
-    pr = r.node['pressure'].iloc[0].drop('TANQUE'); f = r.link['flowrate'].iloc[0].abs()
-    D = pd.Series({n: p.diameter for n, p in wn.pipes()}); L = pd.Series({n: p.length for n, p in wn.pipes()}); vel = f/(np.pi*D**2/4)
-    est = pd.Series({f'N{n}': H - G.nodes[n]['z'] for n in T}); Qt = sum(q.values())
-    M = T.number_of_edges() - T.number_of_nodes() + 1
+            for n in e: q[n] += fut[b]*qp * G.edges[e]['lados'][b]/L/2
+    Qt = sum(q.values()); qmd = Qt*1000/D['k1']/D['k2']; vol, agua = tanque(qmd*D['k1']); z = {n: G.nodes[n]['z'] for n in T}
+    # H es el nivel minimo del tanque; la presion estatica se mide con el maximo, H + agua
+    H = zt; una = (dict.fromkeys(T, 0), {0: H + agua}, {}, []); pmin = D['p_min']
+    for _ in range(3):
+        c = _calcular(X, T, q, H, D, una); falta = pmin - c[3].min()
+        if falta <= .01: break
+        H += falta + .01
+    flujo = {c[6][k]: v for k, v in c[2].items() if k in c[6]}; extra = {}; H0 = H
+    for _ in range(8):                                             # si falta presion en una zona, se sube su carga
+        zon = zonas_presion(T, z, raiz, H + agua, pmin, flujo, extra); de, carga, val, cerr = zon
+        if not val: break
+        c = _calcular(X, T, q, H, D, zon); defi = pmin - c[3]
+        if defi.max() <= .01: break
+        for j in carga:
+            C = [n for n in T if de[n] == j]; d = max((defi[f'N{n}'] for n in C), default=0.)
+            if d > .01 and j == 0: H += d + .01
+            elif d > .01: k = min(C); extra[k] = extra.get(k, 0.) + d + .5
+    else: H = H0; zon = (una[0], {0: H + agua}, {}, [])             # las zonas dejan sectores sin presion: se queda sin dividir y se avisa
+    if not zon[2]: c = _calcular(X, T, q, H, D, zon)
+    wn, r, f, pr, geo, V, _, it = c; de, carga, val, cerr = zon; Hmax = H + agua
+    Dm = pd.Series({n: p.diameter for n, p in wn.pipes()}); L = pd.Series({n: p.length for n, p in wn.pipes()}); vel = f[Dm.index]/(np.pi*Dm**2/4)
+    est = pd.Series({f'N{n}': carga[de[n]] - z[n] for n in T}) if val else pd.Series({f'N{n}': Hmax - z[n] for n in T})
+    M = T.number_of_edges() - T.number_of_nodes() + 1; uso = L.drop('ADUC')
     S = dict(codigo=cod, nombre=gdf.nombre.iloc[0], departamento=gdf.departamento.iloc[0], zona=zn, altitud_m=round(float(np.median(X['z']))),
-             personas=int(P), personas_servidas=round(serv.sum()), dotacion_l_hab_d=dot, caudal_max_horario_l_s=round(Qt*1000, 2),
+             personas=int(P), personas_servidas=round(serv.sum()), periodo_anios=D['anios'], crecimiento_pct=round(D['crec'], 2), personas_futuras=D['Pf'],
+             personas_servidas_futuras=round(fut.sum()), dotacion_l_hab_d=round(D['dot0'], 1), dotacion_futura_l_hab_d=round(D['dot'], 2), k1=D['k1'], k2=D['k2'],
+             caudal_medio_l_s=round(qmd, 2), caudal_max_diario_l_s=round(qmd*D['k1'], 2), caudal_max_horario_l_s=round(Qt*1000, 2), volumen_tanque_m3=vol,
              manzanos=len(u), manzanos_servidos=len(servidos), calles_km=round(sum(d['L'] for *_, d in G.edges(data=True))/1000, 2),
-             tuberia_km=round((L.sum()-La)/1000, 2), nodos=T.number_of_nodes(), tramos=T.number_of_edges(), mallas=M,
-             presion_min_m=round(float(pr.min()), 1), presion_max_m=round(float(pr.max()), 1), estatica_max_m=round(est.max(), 1),
-             torre_tanque_m=round(H - zt, 1), vel_max_m_s=round(vel.max(), 2), pct_long_vel_menor_0_3=round(100*L[vel < .3].sum()/L.sum()),
-             diam_max_mm=round(D.max()*1000), requiere_zonas_presion=bool(est.max() > P_EST_MAX), personas_sin_tramo=round(sin, 1),
-             balance_error_l_s=round(abs(f['ADUC'] - Qt)*1000, 4), iteraciones=it)
-    nod = gpd.GeoDataFrame({'id': [f'N{n}' for n in T], 'elev_m': [G.nodes[n]['z'] for n in T], 'demanda_l_s': [q[n]*1000 for n in T],
-          'presion_m': [pr[f'N{n}'] for n in T]}, geometry=[shapely.Point(G.nodes[n]['xy']) for n in T], crs=gdf.crs)
-    tub = gpd.GeoDataFrame({'id': [f'P{k}' for k in range(M + T.number_of_nodes() - 1)]}, geometry=[G.edges[e]['geom'] for e in T.edges], crs=gdf.crs)
-    tub['diam_mm'] = (tub.id.map(D)*1000).round(); tub['long_m'] = tub.id.map(L); tub['caudal_l_s'] = tub.id.map(f)*1000; tub['vel_m_s'] = tub.id.map(vel)
+             tuberia_km=round(uso.sum()/1000, 2), nodos=T.number_of_nodes(), tramos=T.number_of_edges(), mallas=M,
+             presion_min_exigida_m=pmin, presion_min_m=round(float(pr.min()), 1), presion_max_m=round(float(pr.max()), 1), estatica_max_m=round(float(est.max()), 1),
+             zonas_presion=len(carga), valvulas_reductoras=len(val), tramos_cerrados=len(cerr), torre_tanque_m=round(float(H - zt), 1), vel_max_m_s=round(float(vel.max()), 2),
+             pct_long_vel_menor_0_3=round(100*uso[vel[uso.index] < .3].sum()/uso.sum()), diam_min_mm=round(Dm.min()*1000), diam_max_mm=round(Dm.max()*1000),
+             cumple_presion_min=bool(pr.min() >= pmin - .05), requiere_zonas_presion=bool(est.max() > P_EST_MAX + .05), considerar_incendio=bool(D['Pf'] >= INCENDIO),
+             personas_sin_tramo=round(sin, 1), balance_error_l_s=round(abs(f['ADUC'] - Qt)*1000, 4), iteraciones=it)
+    ids = [f'N{n}' for n in T]
+    nod = gpd.GeoDataFrame({'id': ids, 'elev_m': [z[n] for n in T], 'demanda_l_s': [q[n]*1000 for n in T], 'presion_m': pr[ids].values,
+          'estatica_m': est[ids].values, 'zona': [de[n] + 1 for n in T]}, geometry=[shapely.Point(G.nodes[n]['xy']) for n in T], crs=gdf.crs)
+    tub = gpd.GeoDataFrame({'id': list(geo)}, geometry=list(geo.values()), crs=gdf.crs)
+    tub['diam_mm'] = (tub.id.map(Dm)*1000).round(); tub['long_m'] = tub.id.map(L); tub['caudal_l_s'] = tub.id.map(f)*1000; tub['vel_m_s'] = tub.id.map(vel)
+    tub['perdida_m_km'] = [perdida(a, b)*1000 for a, b in zip(tub.id.map(f), tub.id.map(Dm))]
+    ce = {'P' + v[0][1:] for v in V if v[1] == 'cerrada'}; tub['estado'] = ['cerrada' if i in ce else 'abierta' for i in tub.id]
     cal = gpd.GeoDataFrame(geometry=[d['geom'] for *_, d in G.edges(data=True)], crs=gdf.crs)
-    tq = gpd.GeoDataFrame({'id': ['TANQUE'], 'terreno_m': [zt], 'nivel_agua_m': [H]}, geometry=[shapely.Point(txy)], crs=gdf.crs)
+    tq = gpd.GeoDataFrame({'id': ['TANQUE'], 'terreno_m': [zt], 'nivel_min_m': [H], 'nivel_max_m': [Hmax], 'volumen_m3': [vol]}, geometry=[shapely.Point(txy)], crs=gdf.crs)
+    va = gpd.GeoDataFrame({'id': [v[0] for v in V], 'tipo': [v[1] for v in V], 'ajuste_m': [v[2] for v in V]}, geometry=[v[3] for v in V], crs=gdf.crs)
     mz = gdf.assign(cobertura_pct=np.where(gdf.ag > 0, 100.*gdf.red/gdf.ag.clip(lower=1), np.nan).round(1))
     capas = dict(manzanos=mz, calles=cal, tuberias=tub, nodos=nod, tanque=tq)
+    if V: capas['valvulas'] = va
     if salida:
         os.makedirs(salida, exist_ok=True); b = os.path.join(salida, cod)
         wntr.network.write_inpfile(wn, b + '.inp', units='LPS')
-        for nm, x in capas.items():
-            if gpkg: x.to_file(b + '.gpkg', layer=nm, driver='GPKG')
+        if gpkg:
+            if os.path.exists(b + '.gpkg'): os.remove(b + '.gpkg')
+            for nm, x in capas.items(): x.to_file(b + '.gpkg', layer=nm, driver='GPKG')
     return S, capas
 
 # ---- Datos del censo ---------------------------------------------------------
