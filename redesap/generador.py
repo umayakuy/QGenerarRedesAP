@@ -20,7 +20,9 @@ DOT_RANGO = 0.75              # posicion dentro del rango (planilla de diseno: 1
 DOT_CREC = 0.005              # aumento anual de la dotacion (NB 689: 0,5 a 2 %; planilla: 0,5 %)
 ANIOS = 20                    # periodo de diseno (planilla)
 CREC = 2.7                    # % anual si el municipio no tiene dato del censo (planilla)
-CREC_MAX = 5.                 # % anual, tope de criterio propio: hay municipios con 16 % entre censos
+CREC_MIN = 1.                 # % anual: NB 689 2.3.1 lo pide como minimo si el indice es negativo; aqui tambien si es menor a 1
+CREC_MAX = 5.                 # % anual, tope inicial de criterio propio: hay municipios con 16 % entre censos
+CREC_LARGO = 3.               # % anual; una tasa mayor baja en linea recta hasta este valor al final del periodo (criterio propio, NB 689 2.3.1.3)
 K1 = 1.5                      # NB 689: 1,20 a 1,50
 K2 = [(2000, 2.2), (10000, 2.0), (100000, 1.8), (np.inf, 1.5)]     # NB 689, Tabla 2.3: el mayor de cada clase
 P_MIN = [(2000, 5.), (10000, 10.), (np.inf, 13.)]                  # m.c.a., NB 689 9.5.5, con el tanque en su nivel minimo
@@ -41,19 +43,25 @@ HOLGURA = 15.                 # m que se suman a la presion minima al fijar la c
 def _clase(tabla, p): return next(v for t, v in tabla if p <= t)
 
 def crecimiento(cod):
-    """Crecimiento anual del municipio entre los censos 2012 y 2024, en %, entre 0 y CREC_MAX."""
+    """Crecimiento anual del municipio entre los censos 2012 y 2024, en %, entre CREC_MIN y CREC_MAX."""
     d = os.path.dirname(os.path.abspath(__file__))
     for f in (os.path.join(d, '..', 'datos', 'poblaciones_candidatas.csv'), os.path.join(d, '..', 'poblaciones_candidatas.csv')):
         if os.path.exists(f):
             t = pd.read_csv(f, usecols=['codigo', 'crecimiento_pct']).set_index('codigo').crecimiento_pct
-            if cod in t.index and t[cod] == t[cod]: return float(np.clip(t[cod], 0, CREC_MAX))
+            if cod in t.index and t[cod] == t[cod]: return float(np.clip(t[cod], CREC_MIN, CREC_MAX))
     return CREC
 
-def diseno(P0, zn, anios=ANIOS, crec=CREC, dotacion=None):
+def poblacion_futura(P0, anios, crec, amortiguar=True):
+    """Metodo geometrico, anio por anio. Si crec pasa de CREC_LARGO y se amortigua, la tasa baja en linea recta hasta CREC_LARGO."""
+    baja = max(crec - CREC_LARGO, 0.) if amortiguar else 0.
+    return round(P0*float(np.prod([1 + (crec - baja*(t + .5)/anios)/100 for t in range(anios)])))
+
+def diseno(P0, zn, anios=ANIOS, crec=CREC, dotacion=None, amortiguar=True):
     """Poblacion futura, dotacion, coeficientes y limites de presion y diametro segun NB 689."""
-    Pf = round(P0*(1 + crec/100)**anios); a, b = DOTACION[zn][int(np.searchsorted(TOPES, Pf))]
+    Pf = poblacion_futura(P0, anios, crec, amortiguar); a, b = DOTACION[zn][int(np.searchsorted(TOPES, Pf))]
     d0 = float(dotacion or a + DOT_RANGO*(b - a))
-    return dict(anios=anios, crec=crec, Pf=Pf, dot0=d0, dot=d0*(1 + DOT_CREC)**anios, k1=K1, k2=_clase(K2, Pf),
+    eq = 100*((poblacion_futura(1e6, anios, crec, amortiguar)/1e6)**(1/anios) - 1) if anios else crec
+    return dict(anios=anios, crec=crec, crec_eq=eq, Pf=Pf, dot0=d0, dot=d0*(1 + DOT_CREC)**anios, k1=K1, k2=_clase(K2, Pf),
                 p_min=_clase(P_MIN, Pf), d_min=_clase(D_MIN, Pf))
 
 def caudales(personas, D):
@@ -220,7 +228,7 @@ def trazar(X, frente_min=FRENTE):
             T.add_edge(*max(c, key=lambda e: ((e[0] in T) + (e[1] in T), -G.edges[e]['w'])))
     return T
 
-def preparar(gdf, cod, anios=ANIOS, crec=None, dotacion=None):
+def preparar(gdf, cod, anios=ANIOS, crec=None, dotacion=None, amortiguar=True):
     """gdf: manzanos en UTM con personas, ag (viviendas con dato), red (con caneria)."""
     u = gdf.geometry.values; G = grafo_calles(np.array(u, dtype=object))
     xy = np.array([G.nodes[n]['xy'] for n in G]); box = shapely.total_bounds(np.array(u, dtype=object))
@@ -230,7 +238,7 @@ def preparar(gdf, cod, anios=ANIOS, crec=None, dotacion=None):
     # poblacion servida y demanda
     pers = gdf.personas.values.astype(float); red = gdf.red.values; ag = gdf.ag.values
     serv = np.where(ag > 0, pers*red/np.maximum(ag, 1), 0.); P = pers.sum(); zn = zona(np.median(z))
-    D = diseno(P, zn, anios, crecimiento(cod) if crec is None else crec, dotacion)
+    D = diseno(P, zn, anios, crecimiento(cod) if crec is None else crec, dotacion, amortiguar)
     # tanque: ladera mas cercana con altura suficiente; si no hay, el punto mas alto con torre
     gx, gy = np.meshgrid(np.arange(box[0]-R, box[2]+R, 30), np.arange(box[1]-R, box[3]+R, 30))
     pt = shapely.points(gx.ravel(), gy.ravel()); un = shapely.union_all(np.array(u, dtype=object)); dd = shapely.distance(pt, un)
@@ -352,7 +360,7 @@ def hidraulica(X, T, salida=None, gpkg=True):
     est = pd.Series({f'N{n}': carga[de[n]] - z[n] for n in T}) if val else pd.Series({f'N{n}': Hmax - z[n] for n in T})
     M = T.number_of_edges() - T.number_of_nodes() + 1; uso = L.drop('ADUC')
     S = dict(codigo=cod, nombre=gdf.nombre.iloc[0], departamento=gdf.departamento.iloc[0], zona=zn, altitud_m=round(float(np.median(X['z']))),
-             personas=int(P), personas_servidas=round(serv.sum()), periodo_anios=D['anios'], crecimiento_pct=round(D['crec'], 2), personas_futuras=D['Pf'],
+             personas=int(P), personas_servidas=round(serv.sum()), periodo_anios=D['anios'], crecimiento_pct=round(D['crec'], 2), crecimiento_equivalente_pct=round(D['crec_eq'], 2), personas_futuras=D['Pf'],
              personas_servidas_futuras=round(fut.sum()), dotacion_l_hab_d=round(D['dot0'], 1), dotacion_futura_l_hab_d=round(D['dot'], 2), k1=D['k1'], k2=D['k2'],
              caudal_medio_l_s=round(qmd, 2), caudal_max_diario_l_s=round(qmd*D['k1'], 2), caudal_max_horario_l_s=round(Qt*1000, 2), volumen_tanque_m3=vol,
              manzanos=len(u), manzanos_servidos=len(servidos), calles_km=round(sum(d['L'] for *_, d in G.edges(data=True) if not d.get('enlace'))/1000, 2),

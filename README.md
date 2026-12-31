@@ -60,7 +60,7 @@ Están al inicio de `redesap/generador.py`. `python verificar.py` los comprueba 
 
 | Criterio | Valor | Origen |
 |---|---|---|
-| Población futura | Geométrica, 20 años, con el crecimiento del municipio entre 2012 y 2024 (0 a 5 %) | NB 689, censo; el tope de 5 % es criterio propio |
+| Población futura | Geométrica, 20 años, con el crecimiento del municipio entre 2012 y 2024. Mínimo 1 %; si pasa de 3 %, empieza en esa tasa (máximo 5 %) y baja hasta 3 % al final | NB 689 2.3.1 y censo; la amortiguación es criterio propio |
 | Dotación | 75 % del rango de la Tabla 2.2 según la población futura, más 0,5 % anual | NB 689, planilla |
 | k1 y k2 | 1,5 y el mayor valor de cada clase (2,2 a 1,5) | NB 689 |
 | Presión dinámica mínima | 5, 10 o 13 m.c.a. según la población, con el tanque en su nivel mínimo | NB 689 9.5.5 |
