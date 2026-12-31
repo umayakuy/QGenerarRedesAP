@@ -5,7 +5,7 @@ trazar()      reglas: por que calles pasa la tuberia
 hidraulica()  demanda, diametros y presiones con EPANET
 """
 import os, tempfile, urllib.request
-import numpy as np, pandas as pd, geopandas as gpd, shapely, networkx as nx, pyproj, rasterio, wntr
+import numpy as np, pandas as pd, geopandas as gpd, shapely, networkx as nx, pyproj, wntr
 from scipy.spatial import Voronoi, cKDTree
 
 # ---- Supuestos (editar aqui) ------------------------------------------------
@@ -103,24 +103,38 @@ def grafo_calles(u, fusion=9., espuela=25.):
     return nx.convert_node_labels_to_integers(G)
 
 # ---- Elevacion --------------------------------------------------------------
+def _recorte(urls, w, s, e, n):
+    """Lee y une los mosaicos. Usa GDAL (viene con QGIS) o, si no esta, rasterio."""
+    try: from osgeo import gdal
+    except ImportError: gdal = None
+    if gdal:
+        gdal.SetConfigOption('GDAL_DISABLE_READDIR_ON_OPEN', 'EMPTY_DIR')
+        fuentes = [d for d in map(gdal.Open, urls) if d]
+        if len(fuentes) < len(urls): raise RuntimeError('No se pudo descargar la elevacion (Copernicus). Revise la conexion a internet.')
+        d = gdal.Translate('', gdal.BuildVRT('', fuentes), format='MEM', projWin=(w, n, e, s))
+        g = d.GetGeoTransform(); return d.ReadAsArray(), (g[0], g[1], g[3], g[5])
+    import rasterio
+    from rasterio.merge import merge
+    os.environ['GDAL_DISABLE_READDIR_ON_OPEN'] = 'EMPTY_DIR'
+    a, t = merge([rasterio.open(u) for u in urls], bounds=(w, s, e, n)); return a[0], (t.c, t.a, t.f, t.e)
+
 class DEM:
     """Copernicus GLO-30 (AWS). Es modelo de superficie: incluye arboles y techos."""
     def __init__(s, crs, box):
-        from rasterio.merge import merge
         from scipy.ndimage import gaussian_filter
         s.t = pyproj.Transformer.from_crs(crs, 4326, always_xy=True)
         x, y = s.t.transform([box[0], box[2], box[0], box[2]], [box[1], box[3], box[3], box[1]])
         w, e, so, n = min(x)-.004, max(x)+.004, min(y)-.004, max(y)+.004
-        os.environ['GDAL_DISABLE_READDIR_ON_OPEN'] = 'EMPTY_DIR'
         r = []
         for la in range(int(np.floor(so)), int(np.floor(n))+1):
             for lo in range(int(np.floor(w)), int(np.floor(e))+1):
                 k = f"Copernicus_DSM_COG_10_{'S' if la < 0 else 'N'}{abs(la):02d}_00_{'W' if lo < 0 else 'E'}{abs(lo):03d}_00_DEM"
-                r.append(rasterio.open(f'/vsicurl/https://copernicus-dem-30m.s3.amazonaws.com/{k}/{k}.tif'))
-        a, s.T = merge(r, bounds=(w, so, e, n)); s.a = gaussian_filter(a[0].astype(float), 1.)
+                r.append(f'/vsicurl/https://copernicus-dem-30m.s3.amazonaws.com/{k}/{k}.tif')
+        a, s.T = _recorte(r, w, so, e, n); s.a = gaussian_filter(a.astype(float), 1.)
     def __call__(s, x, y):
         from scipy.ndimage import map_coordinates
-        lo, la = s.t.transform(np.atleast_1d(x), np.atleast_1d(y)); c, r = ~s.T * (np.array(lo), np.array(la))
+        lo, la = s.t.transform(np.atleast_1d(x), np.atleast_1d(y)); x0, dx, y0, dy = s.T
+        c, r = (np.array(lo) - x0)/dx, (np.array(la) - y0)/dy
         return map_coordinates(s.a, [np.array(r)-.5, np.array(c)-.5], order=1, mode='nearest')
 
 # ---- Trazado ----------------------------------------------------------------
@@ -173,7 +187,7 @@ def preparar(gdf, cod):
     return dict(G=G, xy=xy, z=z, serv=serv, P=P, zona=zn, dot=dot, kk=kk, txy=txy, zt=zt, raiz=raiz, cod=cod, gdf=gdf,
                 por_mz=aristas_por_manzano(G, servidos))
 
-def hidraulica(X, T, salida=None):
+def hidraulica(X, T, salida=None, gpkg=True):
     """Reparte la demanda, elige diametros y calcula presiones. Devuelve resumen y capas."""
     G, xy, serv, P, zn, dot, kk, txy, zt, raiz, cod, gdf, por_mz = (X[k] for k in
         'G xy serv P zona dot kk txy zt raiz cod gdf por_mz'.split())
@@ -230,11 +244,13 @@ def hidraulica(X, T, salida=None):
     tub['diam_mm'] = (tub.id.map(D)*1000).round(); tub['long_m'] = tub.id.map(L); tub['caudal_l_s'] = tub.id.map(f)*1000; tub['vel_m_s'] = tub.id.map(vel)
     cal = gpd.GeoDataFrame(geometry=[d['geom'] for *_, d in G.edges(data=True)], crs=gdf.crs)
     tq = gpd.GeoDataFrame({'id': ['TANQUE'], 'terreno_m': [zt], 'nivel_agua_m': [H]}, geometry=[shapely.Point(txy)], crs=gdf.crs)
+    capas = dict(manzanos=gdf, calles=cal, tuberias=tub, nodos=nod, tanque=tq)
     if salida:
         os.makedirs(salida, exist_ok=True); b = os.path.join(salida, cod)
         wntr.network.write_inpfile(wn, b + '.inp', units='LPS')
-        for nm, x in dict(manzanos=gdf, calles=cal, tuberias=tub, nodos=nod, tanque=tq).items(): x.to_file(b + '.gpkg', layer=nm, driver='GPKG')
-    return S, dict(tub=tub, nod=nod, cal=cal, tq=tq, mz=gdf)
+        for nm, x in capas.items():
+            if gpkg: x.to_file(b + '.gpkg', layer=nm, driver='GPKG')
+    return S, capas
 
 # ---- Datos del censo ---------------------------------------------------------
 URL = 'https://raw.githubusercontent.com/umayakuy/QGISCenso2024/main/data/poligonos/'

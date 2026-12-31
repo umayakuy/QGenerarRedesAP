@@ -1,10 +1,21 @@
 # QGenerarRedesAP
 
-IA para crear redes de agua potable sintéticas a partir de los manzanos del Censo 2024 de Bolivia. Hoy se ejecuta en cuatro pasos fuera de QGIS; el complemento de QGIS será la etapa siguiente.
+IA para crear redes de agua potable sintéticas a partir de los manzanos del Censo 2024 de Bolivia. Tiene dos partes: un complemento de QGIS que crea las redes y cuatro pasos para entrenar el modelo que usa.
 
 Las redes son verosímiles, **no son las redes reales** de cada población.
 
-## Cómo probarlo
+## Complemento de QGIS
+
+Requiere QGIS 3.44 o posterior e internet.
+
+1. Arme el ZIP con `python empaquetar.py` (queda en `salida/QGenerarRedesAP.zip`).
+2. En QGIS: **Complementos > Administrar e instalar complementos > Instalar a partir de ZIP**.
+3. Abra **Complementos > QGenerarRedesAP > Generar red de agua potable**. Si faltan paquetes de Python, un botón los instala en una carpeta propia.
+4. Elija la población y pulse **Generar red**. Se guardan un `.gpkg` para QGIS y un `.inp` para EPANET.
+
+El ZIP lleva `modelos/modelo_v1.npz`. Para usar un modelo que usted entrenó: `python empaquetar.py --modelo salida/modelo.npz`.
+
+## Entrenar el modelo paso a paso
 
 **Sin instalar nada:** abra [el cuaderno en Google Colab](https://colab.research.google.com/github/umayakuy/QGenerarRedesAP/blob/main/entrenar_en_colab.ipynb) y ejecute las celdas en orden.
 
@@ -31,7 +42,7 @@ En la primera corrida (300 poblaciones, 41 de prueba en municipios no vistos) el
 
 En los pasos 1 a 3 el modelo solo aprende a imitar las reglas. Mejora de verdad cuando aprende de redes revisadas por un ingeniero:
 
-1. Abra en QGIS el `.gpkg` de una población y edite la capa `tuberias`: borre los tramos que no pondría y dibuje los que faltan, siguiendo la capa `calles`.
+1. Abra en QGIS el `.gpkg` de una población (del complemento o de los pasos 1 o 4) y edite la capa `tuberias`: borre los tramos que no pondría y dibuje los que faltan, siguiendo la capa `calles`.
 2. Guarde el archivo, con el mismo nombre, en la carpeta `corregidas/`.
 3. Ejecute `python paso2_datos.py --n 300 --corregidas corregidas` y luego el paso 3. Cada red corregida pesa cinco veces más (`--peso-corregidas`).
 
