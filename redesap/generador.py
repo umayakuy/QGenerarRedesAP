@@ -244,7 +244,8 @@ def hidraulica(X, T, salida=None, gpkg=True):
     tub['diam_mm'] = (tub.id.map(D)*1000).round(); tub['long_m'] = tub.id.map(L); tub['caudal_l_s'] = tub.id.map(f)*1000; tub['vel_m_s'] = tub.id.map(vel)
     cal = gpd.GeoDataFrame(geometry=[d['geom'] for *_, d in G.edges(data=True)], crs=gdf.crs)
     tq = gpd.GeoDataFrame({'id': ['TANQUE'], 'terreno_m': [zt], 'nivel_agua_m': [H]}, geometry=[shapely.Point(txy)], crs=gdf.crs)
-    capas = dict(manzanos=gdf, calles=cal, tuberias=tub, nodos=nod, tanque=tq)
+    mz = gdf.assign(cobertura_pct=np.where(gdf.ag > 0, 100.*gdf.red/gdf.ag.clip(lower=1), np.nan).round(1))
+    capas = dict(manzanos=mz, calles=cal, tuberias=tub, nodos=nod, tanque=tq)
     if salida:
         os.makedirs(salida, exist_ok=True); b = os.path.join(salida, cod)
         wntr.network.write_inpfile(wn, b + '.inp', units='LPS')

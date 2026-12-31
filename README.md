@@ -13,6 +13,8 @@ Requiere QGIS 3.44 o posterior e internet.
 3. Abra **Complementos > QGenerarRedesAP > Generar red de agua potable**. Si faltan paquetes de Python, un botón los instala en una carpeta propia.
 4. Elija la población y pulse **Generar red**. Se guardan un `.gpkg` para QGIS y un `.inp` para EPANET.
 
+Los manzanos se pintan según su cobertura (viviendas con cañería de red sobre viviendas con dato de agua): azul sólido al 100 %, blanco al 0 % y rayado gris sin dato.
+
 El ZIP lleva `modelos/modelo_v1.npz`. Para usar un modelo que usted entrenó: `python empaquetar.py --modelo salida/modelo.npz`.
 
 ## Entrenar el modelo paso a paso

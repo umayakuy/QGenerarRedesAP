@@ -25,22 +25,32 @@ def guardar(capas, archivo):
         w = QgsVectorFileWriter.create(archivo, campos, tipo, crs, QgsCoordinateTransformContext(), o)
         if w.hasError() != QgsVectorFileWriter.WriterError.NoError: raise RuntimeError(f'No se pudo guardar {archivo}: {w.errorMessage()}')
         for fila, geo in zip(g[col].itertuples(index=False), g.geometry):
-            f = QgsFeature(campos); f.setAttributes([v.item() if hasattr(v, 'item') else v for v in fila])
+            f = QgsFeature(campos); f.setAttributes([None if v != v else v.item() if hasattr(v, 'item') else v for v in fila])
             q = QgsGeometry(); q.fromWkb(geo.wkb)
             if n == 'manzanos': q.convertToMultiType()
             f.setGeometry(q); w.addFeature(f)
         del w
 
+# Cobertura = viviendas con caneria de red / viviendas con dato de agua. De blanco (0 %) a azul solido (100 %).
+COBERTURA = [(0, 0, '#ffffff', '0 %'), (0, 20, '#dce8f9', 'hasta 20 %'), (20, 40, '#b3cef2', '20 a 40 %'), (40, 60, '#86b0ea', '40 a 60 %'),
+             (60, 80, '#5690e1', '60 a 80 %'), (80, 99.95, '#2b70d6', '80 a menos de 100 %'), (99.95, 100, '#0047ab', '100 %')]
+
+def _manzanos(c):
+    borde = {'outline_color': '#8a8a8a', 'outline_width': '0.15'}
+    R = [QgsRendererRange(-1, -1, QgsFillSymbol.createSimple({'color': '#8a8a8a', 'style': 'b_diagonal', **borde}), 'Sin dato de agua')]
+    R += [QgsRendererRange(a, b, QgsFillSymbol.createSimple({'color': col, **borde}), t) for a, b, col, t in COBERTURA]
+    c.setRenderer(QgsGraduatedSymbolRenderer('coalesce("cobertura_pct", -1)', R))
+
 def _pintar(c, n):
-    if n == 'manzanos': s = QgsFillSymbol.createSimple({'color': '#e3e3e3', 'outline_color': '#ffffff', 'outline_width': '0.2'})
-    elif n == 'calles': s = QgsLineSymbol.createSimple({'color': '#b5b5b5', 'width': '0.2', 'line_style': 'dash'})
+    if n == 'manzanos': _manzanos(c); return
+    if n == 'calles': s = QgsLineSymbol.createSimple({'color': '#b5b5b5', 'width': '0.2', 'line_style': 'dash'})
     elif n == 'tanque': s = QgsMarkerSymbol.createSimple({'name': 'triangle', 'color': '#c4401c', 'outline_color': '#ffffff', 'size': '5'})
     elif n == 'tuberias':
-        s = QgsLineSymbol.createSimple({'color': '#1f4e79', 'width': '0.6'})
+        s = QgsLineSymbol.createSimple({'color': '#1a1a1a', 'width': '0.6'})
         s.symbolLayer(0).setDataDefinedProperty(QgsSymbolLayer.Property.PropertyStrokeWidth, QgsProperty.fromExpression('coalesce("diam_mm", 38) / 70'))
     else:
         R = []
-        for a, b, col, t in ((-1e4, 10, '#c4401c', 'menos de 10'), (10, 30, '#9ecae1', '10 a 30'), (30, 50, '#4292c6', '30 a 50'), (50, 70, '#084594', '50 a 70'), (70, 1e4, '#e6a817', 'más de 70')):
+        for a, b, col, t in ((-1e4, 10, '#d00000', 'menos de 10'), (10, 30, '#fff3b0', '10 a 30'), (30, 50, '#f9c74f', '30 a 50'), (50, 70, '#f3722c', '50 a 70'), (70, 1e4, '#8e24aa', 'más de 70')):
             R.append(QgsRendererRange(a, b, QgsMarkerSymbol.createSimple({'color': col, 'outline_color': '#333333', 'size': '2'}), t + ' m.c.a.'))
         c.setRenderer(QgsGraduatedSymbolRenderer('round("presion_m", 1)', R)); return
     c.setRenderer(QgsSingleSymbolRenderer(s))
