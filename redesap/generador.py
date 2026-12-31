@@ -34,6 +34,7 @@ D_MIN = [(2000, 25), (20000, 40), (np.inf, 50)]                    # mm, NB 689 
 RUGOSIDAD = 0.007             # mm, PVC, Darcy-Weisbach (planilla)
 C_REG, H_RES = 0.25, 4.       # tanque: regulacion = 25 % del consumo maximo diario; reserva = 4 horas (planilla)
 INCENDIO = 10000              # habitantes desde los que NB 689 pide considerar el caudal contra incendios
+ESCENARIOS = ('actual', 'proyectada')          # actual: poblacion y cobertura de hoy; proyectada: poblacion futura y 100 % de las viviendas
 FRENTE = 0.5                  # fraccion del perimetro con calle que debe tener tuberia (densidad de la red)
 RADIO_TANQUE = 300.           # m alrededor de la poblacion donde se busca el punto mas alto
 ENLACE_MAX = 1000.            # m, largo maximo del enlace entre sectores separados de una poblacion (criterio propio)
@@ -228,8 +229,10 @@ def trazar(X, frente_min=FRENTE):
             T.add_edge(*max(c, key=lambda e: ((e[0] in T) + (e[1] in T), -G.edges[e]['w'])))
     return T
 
-def preparar(gdf, cod, anios=ANIOS, crec=None, dotacion=None, amortiguar=True):
-    """gdf: manzanos en UTM con personas, ag (viviendas con dato), red (con caneria)."""
+def preparar(gdf, cod, escenario='proyectada', anios=ANIOS, crec=None, dotacion=None, amortiguar=True):
+    """gdf: manzanos en UTM con personas, ag (viviendas con dato), red (con caneria). escenario: ver ESCENARIOS."""
+    if escenario not in ESCENARIOS: raise ValueError(f'Escenario desconocido: {escenario}')
+    if escenario == 'actual': anios = 0
     u = gdf.geometry.values; G = grafo_calles(np.array(u, dtype=object))
     xy = np.array([G.nodes[n]['xy'] for n in G]); box = shapely.total_bounds(np.array(u, dtype=object))
     R = RADIO_TANQUE; dem = DEM(gdf.crs, (box[0]-R, box[1]-R, box[2]+R, box[3]+R))
@@ -237,7 +240,7 @@ def preparar(gdf, cod, anios=ANIOS, crec=None, dotacion=None, amortiguar=True):
     for n in G: G.nodes[n]['z'] = float(z[n])
     # poblacion servida y demanda
     pers = gdf.personas.values.astype(float); red = gdf.red.values; ag = gdf.ag.values
-    serv = np.where(ag > 0, pers*red/np.maximum(ag, 1), 0.); P = pers.sum(); zn = zona(np.median(z))
+    hoy = np.where(ag > 0, pers*red/np.maximum(ag, 1), 0.); serv = pers.copy() if escenario == 'proyectada' else hoy; P = pers.sum(); zn = zona(np.median(z))
     D = diseno(P, zn, anios, crecimiento(cod) if crec is None else crec, dotacion, amortiguar)
     # tanque: ladera mas cercana con altura suficiente; si no hay, el punto mas alto con torre
     gx, gy = np.meshgrid(np.arange(box[0]-R, box[2]+R, 30), np.arange(box[1]-R, box[3]+R, 30))
@@ -249,7 +252,7 @@ def preparar(gdf, cod, anios=ANIOS, crec=None, dotacion=None, amortiguar=True):
     dt = np.linalg.norm(xy - txy, axis=1); alto = z >= zt - P_EST_MAX + 10.          # la aduccion llega a la zona alta, no a una hondonada
     raiz = int(np.argmin(np.where(alto, dt, dt + 1e6)))
     servidos = [b for b in range(len(u)) if serv[b] > 0]
-    return dict(G=G, xy=xy, z=z, serv=serv, P=P, zona=zn, D=D, txy=txy, zt=zt, raiz=raiz, cod=cod, gdf=gdf,
+    return dict(G=G, xy=xy, z=z, serv=serv, P=P, zona=zn, D=D, txy=txy, zt=zt, raiz=raiz, cod=cod, gdf=gdf, escenario=escenario, hoy=hoy,
                 por_mz=aristas_por_manzano(G, servidos))
 
 def perdida(q, d):
@@ -324,7 +327,7 @@ def _calcular(X, T, q, H, D, zon):
 def hidraulica(X, T, salida=None, gpkg=True):
     """Reparte la demanda, elige diametros, divide en zonas de presion y calcula. Devuelve resumen y capas."""
     G, serv, P, zn, D, txy, zt, raiz, cod, gdf, por_mz = (X[k] for k in 'G serv P zona D txy zt raiz cod gdf por_mz'.split())
-    u = gdf.geometry.values; servidos = list(por_mz); fut = serv*D['Pf']/max(P, 1)      # misma cobertura con la poblacion futura
+    u = gdf.geometry.values; servidos = list(por_mz); fut = serv*D['Pf']/max(P, 1)
     qp = caudales(1., D)[2]/1000; q = dict.fromkeys(T, 0.); sin = 0.
     for b in servidos:
         es = [e for e in por_mz[b] if T.has_edge(*e)]; L = sum(G.edges[e]['lados'][b] for e in es)
@@ -359,9 +362,9 @@ def hidraulica(X, T, salida=None, gpkg=True):
     Dm = pd.Series({n: p.diameter for n, p in wn.pipes()}); L = pd.Series({n: p.length for n, p in wn.pipes()}); vel = f[Dm.index]/(np.pi*Dm**2/4)
     est = pd.Series({f'N{n}': carga[de[n]] - z[n] for n in T}) if val else pd.Series({f'N{n}': Hmax - z[n] for n in T})
     M = T.number_of_edges() - T.number_of_nodes() + 1; uso = L.drop('ADUC')
-    S = dict(codigo=cod, nombre=gdf.nombre.iloc[0], departamento=gdf.departamento.iloc[0], zona=zn, altitud_m=round(float(np.median(X['z']))),
-             personas=int(P), personas_servidas=round(serv.sum()), periodo_anios=D['anios'], crecimiento_pct=round(D['crec'], 2), crecimiento_equivalente_pct=round(D['crec_eq'], 2), personas_futuras=D['Pf'],
-             personas_servidas_futuras=round(fut.sum()), dotacion_l_hab_d=round(D['dot0'], 1), dotacion_futura_l_hab_d=round(D['dot'], 2), k1=D['k1'], k2=D['k2'],
+    S = dict(escenario=X['escenario'], codigo=cod, nombre=gdf.nombre.iloc[0], departamento=gdf.departamento.iloc[0], zona=zn, altitud_m=round(float(np.median(X['z']))),
+             personas=int(P), personas_servidas=round(X['hoy'].sum()), cobertura_diseno_pct=round(100*serv.sum()/max(P, 1), 1), periodo_anios=D['anios'], crecimiento_pct=round(D['crec'], 2), crecimiento_equivalente_pct=round(D['crec_eq'], 2), personas_diseno=D['Pf'],
+             personas_servidas_diseno=round(fut.sum()), dotacion_l_hab_d=round(D['dot0'], 1), dotacion_diseno_l_hab_d=round(D['dot'], 2), k1=D['k1'], k2=D['k2'],
              caudal_medio_l_s=round(qmd, 2), caudal_max_diario_l_s=round(qmd*D['k1'], 2), caudal_max_horario_l_s=round(Qt*1000, 2), volumen_tanque_m3=vol,
              manzanos=len(u), manzanos_servidos=len(servidos), calles_km=round(sum(d['L'] for *_, d in G.edges(data=True) if not d.get('enlace'))/1000, 2),
              tuberia_km=round(uso.sum()/1000, 2), nodos=T.number_of_nodes(), tramos=T.number_of_edges(), mallas=M,
@@ -386,7 +389,7 @@ def hidraulica(X, T, salida=None, gpkg=True):
     capas = dict(manzanos=mz, calles=cal, tuberias=tub, nodos=nod, tanque=tq)
     if V: capas['valvulas'] = va
     if salida:
-        os.makedirs(salida, exist_ok=True); b = os.path.join(salida, cod)
+        os.makedirs(salida, exist_ok=True); b = os.path.join(salida, f"{cod}_{X['escenario']}")
         wntr.network.write_inpfile(wn, b + '.inp', units='LPS')
         if gpkg:
             if os.path.exists(b + '.gpkg'): os.remove(b + '.gpkg')

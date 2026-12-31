@@ -3,15 +3,16 @@
 python paso2_datos.py --n 300
 python paso2_datos.py --n 300 --corregidas corregidas     suma redes revisadas por una persona
 
-Una red corregida es un .gpkg de los pasos 1 o 4 con la capa "tuberias" editada en QGIS y el mismo nombre (U204101.gpkg).
+Una red corregida es un .gpkg de los pasos 1 o 4 con la capa "tuberias" editada en QGIS y el mismo nombre
+(U204101_actual.gpkg o U204101_proyectada.gpkg). La mitad de las poblaciones se crea con cada escenario.
 """
 import argparse, glob, os, pickle, random
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import geopandas as gpd, numpy as np, pandas as pd, shapely
 from redesap import generador as gen, modelo
 
-def muestra(c, dens, corregida=None):
-    X = gen.preparar(gen.cargar(c), c); G = X['G']; E = list(G.edges)
+def muestra(c, dens, escenario, corregida=None):
+    X = gen.preparar(gen.cargar(c), c, escenario); G = X['G']; E = list(G.edges)
     if corregida:
         tub = gpd.read_file(corregida, layer='tuberias').to_crs(X['gdf'].crs)
         zona = shapely.buffer(shapely.union_all(tub.geometry.values), 6)
@@ -22,16 +23,17 @@ def muestra(c, dens, corregida=None):
     else:
         T = gen.trazar(X, dens); y = [T.has_edge(*e) for e in E]
     g = modelo.rasgos(X, dens); g.update(y=np.array(y, np.float32), largo=np.array([G.edges[e]['L'] for e in E]),
-                                         cod=c, corregida=bool(corregida)); return g
+                                         cod=c, escenario=escenario, corregida=bool(corregida)); return g
 
 if __name__ == '__main__':
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument('--n', type=int, default=300); a.add_argument('--semilla', type=int, default=1); a.add_argument('--corregidas')
     a.add_argument('--procesos', type=int, default=os.cpu_count()); a.add_argument('--salida', default='salida/entrenamiento.pkl'); a = a.parse_args()
     cods = pd.read_csv('datos/poblaciones_candidatas.csv').sample(a.n, random_state=a.semilla).codigo; rnd = random.Random(a.semilla)
-    corr = {os.path.basename(f)[:7]: f for f in sorted(glob.glob(os.path.join(a.corregidas, '*.gpkg')))} if a.corregidas else {}
+    corr = sorted(glob.glob(os.path.join(a.corregidas, '*.gpkg'))) if a.corregidas else []; cc = {os.path.basename(f)[:7] for f in corr}
     if a.corregidas and not corr: raise SystemExit(f'No hay archivos .gpkg en {a.corregidas}')
-    tareas = [(c, d) for c, d in [(c, rnd.uniform(.3, .9)) for c in cods] if c not in corr] + [(c, 0., f) for c, f in corr.items()]
+    al_azar = [(c, rnd.uniform(.3, .9), rnd.choice(gen.ESCENARIOS)) for c in cods]
+    tareas = [t for t in al_azar if t[0] not in cc] + [(os.path.basename(f)[:7], 0., 'proyectada' if '_proyectada' in os.path.basename(f) else 'actual', f) for f in corr]
     for f in {t[0][:4] for t in tareas}: gen._archivo(f + '.geoparquet'); gen._archivo(f + '.parquet')
     D, mal = [], []
     with ProcessPoolExecutor(a.procesos) as ex:

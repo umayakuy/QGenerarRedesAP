@@ -36,13 +36,13 @@ def cargar(cod):
     g = gpd.GeoDataFrame(filas, geometry=geo, crs=4326); lon = g.total_bounds[0]
     return g.to_crs(32700 + int((lon + 180)//6) + 1)
 
-def generar(cod, con_ia, densidad, salida, anios=20, crec=None, dotacion=None, amortiguar=True, avisar=lambda t: None):
-    """Crea la red. crec en % anual y dotacion actual en l/hab-d; None usa el censo y la NB 689. Devuelve el resumen y las capas (GeoDataFrame)."""
+def generar(cod, escenario, con_ia, densidad, salida, anios=20, crec=None, dotacion=None, amortiguar=True, avisar=lambda t: None):
+    """Crea la red. crec en % anual y dotacion actual en l/hab-d; None usa el censo y la NB 689. escenario: actual o proyectada. Devuelve el resumen y las capas (GeoDataFrame)."""
     import numpy as np
     from .redesap import generador as gen, modelo
     avisar('Leyendo los manzanos del censo'); gdf = cargar(cod)
-    avisar('Deduciendo calles y leyendo la elevación'); X = gen.preparar(gdf, cod, anios, crec, dotacion, amortiguar)
-    if not any(X['por_mz'].values()): raise RuntimeError('Ningún manzano de esta población tiene viviendas con cañería de red.')
+    avisar('Deduciendo calles y leyendo la elevación'); X = gen.preparar(gdf, cod, escenario, anios, crec, dotacion, amortiguar)
+    if not any(X['por_mz'].values()): raise RuntimeError('Ningún manzano tiene personas por servir en este escenario.')
     avisar('Trazando la red')
     if con_ia:
         with np.load(os.path.join(AQUI, 'modelo.npz')) as W: T, _ = modelo.trazar_ia(X, dict(W), densidad)
