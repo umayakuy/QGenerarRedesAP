@@ -60,3 +60,7 @@ Están al inicio de `redesap/generador.py`:
 - Son criterio propio, sin contrastar con el capítulo 9 de la NB 689: presión entre 10 y 70 m.c.a., velocidad máxima de 1,5 m/s, pérdida máxima de 10 m/km y diámetro mínimo de 38 mm.
 - El tanque se ubica en un sitio alto a menos de 300 m. La fuente no se modela.
 - No hay zonas de presión: `requiere_zonas_presion` avisa cuándo harían falta.
+
+## Autor
+
+Desarrollado por: Ing. MSc. Jorge Ayala Niño de Guzmán

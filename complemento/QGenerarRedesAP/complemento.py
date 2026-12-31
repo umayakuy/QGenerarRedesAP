@@ -39,7 +39,9 @@ class Dialogo(QDialog):
         self.car.setFilePath(QSettings().value(CLAVE, os.path.join(os.path.expanduser('~'), 'RedesAP'))); f.addRow('Guardar en', self.car)
         self.inst = QPushButton('Instalar paquetes de Python que faltan'); self.inst.clicked.connect(self.instalar); v.addWidget(self.inst)
         self.bot = QPushButton('Generar red'); self.bot.setDefault(True); self.bot.clicked.connect(self.generar); v.addWidget(self.bot)
-        self.txt = QTextBrowser(); v.addWidget(self.txt); v.addWidget(QLabel('Red sintética: es verosímil, no es la red real de la población.')); self.revisar()
+        self.txt = QTextBrowser(); v.addWidget(self.txt); v.addWidget(QLabel('Red sintética: es verosímil, no es la red real de la población.'))
+        cre = QLabel('Desarrollado por: Ing. MSc. Jorge Ayala Niño de Guzmán'); cre.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        cre.setStyleSheet('font-weight: bold; color: #0070a8;'); v.addWidget(cre); self.revisar()
 
     def revisar(self):
         m = dependencias.faltan(); self.inst.setVisible(bool(m)); self.bot.setEnabled(not m)
