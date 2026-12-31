@@ -2,7 +2,7 @@
 name=QGenerarRedesAP
 description=Crea redes de agua potable sintéticas con IA a partir de los manzanos del Censo 2024 de Bolivia.
 about=Deduce las calles de los huecos entre manzanos, decide por dónde pasa la tubería con una red neuronal y calcula población futura, demanda, diámetros, tanque y zonas de presión según la NB 689, con EPANET. Las redes son verosímiles, no son las redes reales. Los datos del censo se descargan de QGISCenso2024 y la elevación, de Copernicus.
-version=0.3.1
+version=0.4.0
 qgisMinimumVersion=3.44
 qgisMaximumVersion=4.99
 author=Ing. MSc. Jorge Ayala Niño de Guzmán

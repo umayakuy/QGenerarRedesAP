@@ -11,11 +11,15 @@ Requiere QGIS 3.44 o posterior e internet.
 1. Arme el ZIP con `python empaquetar.py` (queda en `salida/QGenerarRedesAP.zip`).
 2. En QGIS: **Complementos > Administrar e instalar complementos > Instalar a partir de ZIP**.
 3. Abra **Complementos > QGenerarRedesAP > Generar red de agua potable**. Si faltan paquetes de Python, un botón los instala en una carpeta propia.
-4. Elija la población, revise el período de diseño, el crecimiento y la dotación, y pulse **Generar red**. Se guardan un `.gpkg` para QGIS y un `.inp` para EPANET.
+4. Elija la población y pulse uno de los dos botones:
+   - **Generar red actual:** población y cobertura de hoy.
+   - **Generar red proyectada:** población futura y 100 % de las viviendas. Usa el período de diseño y el crecimiento de la ventana.
+
+Cada red se guarda por separado (`U204101_actual`, `U204101_proyectada`), en un `.gpkg` para QGIS y un `.inp` para EPANET.
 
 Los manzanos se pintan según su cobertura (viviendas con cañería de red sobre viviendas con dato de agua): azul sólido al 100 %, blanco al 0 % y rayado gris sin dato. En la capa `valvulas`, los rombos verdes son válvulas reductoras de presión y los negros, tramos cerrados entre zonas.
 
-El ZIP lleva `modelos/modelo_v3.npz`. Para usar un modelo que usted entrenó: `python empaquetar.py --modelo salida/modelo.npz`.
+El ZIP lleva `modelos/modelo_v4.npz`. Para usar un modelo que usted entrenó: `python empaquetar.py --modelo salida/modelo.npz`.
 
 ## Entrenar el modelo paso a paso
 
@@ -36,16 +40,18 @@ pip install -r requirements.txt
 
 Los códigos de población están en `datos/poblaciones_candidatas.csv`. Los resultados quedan en `salida/`. Los datos del censo se descargan solos de [QGISCenso2024](https://github.com/umayakuy/QGISCenso2024) y la elevación, de Copernicus (30 m).
 
+`--escenario actual` o `--escenario proyectada` elige la red en los pasos 1 y 4; por defecto, proyectada. El paso 2 usa cada uno en la mitad de las poblaciones, al azar.
+
 `--densidad` va de 0,3 (red ramificada) a 0,9 (tubería en casi todas las calles).
 
-En la corrida con los criterios de la NB 689 (300 poblaciones, 41 de prueba en municipios no vistos) el modelo obtuvo F1 = 0,950, frente a 0,898 de poner tubería en todas las calles junto a manzanos servidos. Eso mide cuánto imita a las reglas, no cuánto se parece a redes reales.
+En la corrida con los criterios de la NB 689 (300 poblaciones, la mitad con cada escenario, 41 de prueba en municipios no vistos) el modelo obtuvo F1 = 0,963, frente a 0,913 de poner tubería en todas las calles junto a manzanos servidos. Eso mide cuánto imita a las reglas, no cuánto se parece a redes reales.
 
 ## Enseñarle al modelo con sus correcciones
 
 En los pasos 1 a 3 el modelo solo aprende a imitar las reglas. Mejora de verdad cuando aprende de redes revisadas por un ingeniero:
 
 1. Abra en QGIS el `.gpkg` de una población (del complemento o de los pasos 1 o 4) y edite la capa `tuberias`: borre los tramos que no pondría y dibuje los que faltan, siguiendo la capa `calles`.
-2. Guarde el archivo, con el mismo nombre, en la carpeta `corregidas/`.
+2. Guarde el archivo, con el mismo nombre (incluido `_actual` o `_proyectada`), en la carpeta `corregidas/`.
 3. Ejecute `python paso2_datos.py --n 300 --corregidas corregidas` y luego el paso 3. Cada red corregida pesa cinco veces más (`--peso-corregidas`).
 
 ## Cómo funciona
@@ -72,7 +78,8 @@ Están al inicio de `redesap/generador.py`. `python verificar.py` los comprueba 
 
 Falta validar o no está incluido:
 
-- La cobertura futura se supone igual a la actual.
+- La red actual usa la población de hoy también para elegir dotación, k2, presión y diámetro mínimos.
+- En la red proyectada, la población crece en los mismos manzanos: no se agregan áreas de expansión.
 - El tanque se ubica en un sitio alto a menos de 300 m. La fuente y el bombeo no se modelan.
 - Los sectores separados de una población se unen con enlaces rectos de hasta 1 km (`tipo` = `enlace entre sectores`, en fucsia). Su recorrido es supuesto. `personas_sin_tramo` dice cuánta gente queda fuera.
 - El caudal contra incendios solo se avisa, desde 10.000 habitantes.

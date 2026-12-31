@@ -14,7 +14,7 @@ def guardar(capas, archivo):
             if os.path.abspath(c.source().split('|')[0]) == os.path.abspath(archivo): QgsProject.instance().removeMapLayer(c.id())
         raiz = QgsProject.instance().layerTreeRoot()          # grupo vacio de la version anterior
         for g in raiz.children():
-            if g.nodeType() == g.NodeType.NodeGroup and g.name().endswith(f'({os.path.basename(archivo)[:7]})') and not g.children(): raiz.removeChildNode(g)
+            if g.nodeType() == g.NodeType.NodeGroup and g.name().endswith('(' + os.path.basename(archivo)[:-5].replace('_', ' ') + ')') and not g.children(): raiz.removeChildNode(g)
     for i, n in enumerate(n for n in ORDEN if n in capas):
         g = capas[n]; crs = QgsCoordinateReferenceSystem(f'EPSG:{g.crs.to_epsg()}'); campos = QgsFields(); col = [c for c in g.columns if c != 'geometry']
         for c in col:
