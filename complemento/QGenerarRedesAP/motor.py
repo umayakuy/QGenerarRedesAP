@@ -36,12 +36,12 @@ def cargar(cod):
     g = gpd.GeoDataFrame(filas, geometry=geo, crs=4326); lon = g.total_bounds[0]
     return g.to_crs(32700 + int((lon + 180)//6) + 1)
 
-def generar(cod, con_ia, densidad, salida, avisar=lambda t: None):
-    """Crea la red. Devuelve el resumen y las capas (GeoDataFrame)."""
+def generar(cod, con_ia, densidad, salida, anios=20, crec=None, dotacion=None, avisar=lambda t: None):
+    """Crea la red. crec en % anual y dotacion actual en l/hab-d; None usa el censo y la NB 689. Devuelve el resumen y las capas (GeoDataFrame)."""
     import numpy as np
     from .redesap import generador as gen, modelo
     avisar('Leyendo los manzanos del censo'); gdf = cargar(cod)
-    avisar('Deduciendo calles y leyendo la elevación'); X = gen.preparar(gdf, cod)
+    avisar('Deduciendo calles y leyendo la elevación'); X = gen.preparar(gdf, cod, anios, crec, dotacion)
     if not any(X['por_mz'].values()): raise RuntimeError('Ningún manzano de esta población tiene viviendas con cañería de red.')
     avisar('Trazando la red')
     if con_ia:
