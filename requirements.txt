@@ -1,0 +1,11 @@
+numpy
+scipy
+pandas
+geopandas
+shapely>=2
+networkx
+rasterio
+wntr
+six
+pyarrow
+torch
